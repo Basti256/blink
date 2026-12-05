@@ -6,7 +6,8 @@
 > [#8](https://github.com/madmachinations/blink/pull/8) (UUID `Client-Id` header)
 > plus USB storage management: deleting USB originals after archiving, archiving
 > the existing USB backlog, background USB deletion, full USB drives, an archive
-> size limit, readable archive folder layouts and archive progress sensors.
+> size limit, readable archive folder layouts, browsing that mirrors the archive
+> folders, automatic index cleanup for deleted files and archive progress sensors.
 > Sections marked **(fork addition)**
 > describe these features. Prefer the upstream repository once the features you
 > need are available there.
@@ -169,6 +170,11 @@ keeps everything).
 
 ### Deleting USB originals after archiving (fork addition)
 
+> **After a USB original is deleted, the archive file is the only copy of that
+> recording.** Deleting archive files yourself, or a retention or size limit that
+> removes them, then loses the recording permanently. Keep the archive on reliable,
+> backed-up storage before enabling any USB deletion.
+
 Blink never removes Local Storage clips from the USB drive by itself; they stay
 until they are deleted manually, so the drive eventually fills up. With
 **Delete USB original after archiving** enabled, Blink Live removes a USB clip
@@ -223,6 +229,38 @@ For example, with `structured` a clip from the camera "Aussen" of the system
   archive directory itself.
 - Changing the layout does not move existing files. They stay indexed and keep
   playing in the Media browser and keep counting for retention.
+
+### Browsing recordings (fork addition)
+
+**Media → Blink Live recordings** shows the archive exactly like a file manager
+shows the archive directory: the same folders and the same file names, whatever
+archive layout is configured. Files from an earlier layout appear where they are,
+for example `blink-live-CLIP_ID.mp4` next to the `structured` folders.
+
+- Dated folders and files (`YYYY-MM-DD…`) are listed newest first, everything
+  else alphabetically, folders before files.
+- Only indexed files that still exist unchanged are shown. Replaced or modified
+  files are hidden and can no longer be played.
+- Files downloaded with `blink_live.download_clip` into another directory are
+  shown at the top level by file name.
+- If the archive directory is inside HA's local media folder (for example
+  `/media`), the same files also appear under **Local media**. That view only
+  shows files; playback, verification and indexing belong to Blink Live recordings.
+
+### Deleting archive files yourself (fork addition)
+
+You can delete archive files with a file manager, Samba, Nextcloud and so on. On
+the next refresh Blink Live notices files that no longer exist and removes them
+from its index; an info log line states how many. Until then they are hidden in
+the browser already.
+
+- If the archive directory is empty or unavailable (for example a disconnected
+  network share), nothing is removed from the index. Entries reappear when the
+  files are back.
+- A recording whose index entry was removed counts as not archived again. If it
+  is still on the USB drive, `blink_live.archive_usb_backlog` can archive it again.
+- If the USB original was already deleted, the recording is gone for good; see the
+  warning in [Deleting USB originals after archiving](#deleting-usb-originals-after-archiving-fork-addition).
 
 ### Archiving the existing USB backlog (fork addition)
 

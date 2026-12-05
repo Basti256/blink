@@ -554,3 +554,47 @@ async def test_archive_http_requires_auth(
     assert response.status == (200 if authenticated else 401)
     if authenticated:
         assert await response.read() == path.read_bytes()
+
+
+async def test_archive_browsing_mirrors_archive_folders(hass, clip, tmp_path):
+    """Fork addition: browsing shows the same folders and names as the archive directory."""
+    from homeassistant.components.media_source import MediaSourceItem, Unresolvable
+
+    from custom_components.blink_live.blink_live_client.recordings import fingerprint
+    from custom_components.blink_live.media_source import BlinkArchiveSource
+
+    def record(relative):
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"MP4 fixture")
+        return {"path": str(path), "fingerprint": fingerprint(path), "clip": clip.to_dict()}
+
+    coordinator = MagicMock()
+    coordinator.recordings.directory = tmp_path
+    coordinator.recordings.state = {
+        "archive": {
+            "a" * 32: record("Sonnenhof/Aussen/2026-11-27/2026-11-27_14-32-05_Aussen.mp4"),
+            "b" * 32: record("Sonnenhof/Aussen/2026-11-28/2026-11-28_08-00-00_Aussen.mp4"),
+            "c" * 32: record("blink-live-old.mp4"),
+            "d" * 32: record("Sonnenhof/Oben/2026-11-27/2026-11-27_10-00-00_Oben.mp4"),
+        }
+    }
+    (tmp_path / "Sonnenhof/Oben/2026-11-27/2026-11-27_10-00-00_Oben.mp4").unlink()
+    hass.data[DOMAIN] = {"entry": coordinator}
+    source = BlinkArchiveSource(hass)
+
+    async def browse(identifier):
+        return await source.async_browse_media(MediaSourceItem(hass, DOMAIN, identifier, None))
+
+    root = await browse("")
+    assert [child.title for child in root.children] == ["Sonnenhof", "blink-live-old.mp4"]
+    sonnenhof = await browse(root.children[0].identifier)
+    assert [child.title for child in sonnenhof.children] == ["Aussen"]  # "Oben" file is gone
+    aussen = await browse(sonnenhof.children[0].identifier)
+    assert [child.title for child in aussen.children] == ["2026-11-28", "2026-11-27"]
+    day = await browse(aussen.children[1].identifier)
+    assert [child.title for child in day.children] == ["2026-11-27_14-32-05_Aussen.mp4"]
+    assert day.children[0].identifier == f"entry/{'a' * 32}"
+    for bad in ("entry/dir/..", "entry/dir/Sonnenhof/Oben", "other/dir/x"):
+        with pytest.raises(Unresolvable):
+            await browse(bad)
