@@ -23,6 +23,7 @@ _LOGGER = logging.getLogger(__name__)
 
 # A full drive can no longer record, but its clips can still be listed,
 # downloaded and deleted, which is exactly how it gets space back.
+STORAGE_FIELD = re.compile(r"storage|usb|capacity|space|free|used|size|bytes", re.I)
 USB_READABLE_STATUSES = frozenset({"active", "full", "memory_full"})
 
 
@@ -305,6 +306,18 @@ class BlinkClient:
                 status,
             )
             previous = self.modules.get(module.id) if self.modules else None
+            if previous is None:
+                # Fork addition: shows whether Blink reports any USB drive size
+                # fields. Only storage-related field names and plain values.
+                _LOGGER.debug(
+                    "Blink Live sync module storage fields: %s",
+                    {
+                        key: value
+                        for key, value in row.items()
+                        if STORAGE_FIELD.search(str(key))
+                        and isinstance(value, (bool, int, float, str))
+                    },
+                )
             if previous is None or previous.local_storage_status != status:
                 # Status values are fixed protocol words; no names or identifiers are logged.
                 _LOGGER.info(

@@ -126,6 +126,10 @@ class Recordings:
         self.state.setdefault("archive", {})
         self.state.setdefault("backlog", [])
         self.state.setdefault("delete_queue", [])
+        # Fork addition: camera keys whose recordings are not archived.
+        self.state.setdefault("excluded_cameras", [])
+        # Fork addition: USB stick size per Blink system, entered by the user (GB).
+        self.state.setdefault("usb_capacity_gb", {})
         self._lock = asyncio.Lock()
         self.operation = "Recording refresh"
         # Keys of the clips seen in the latest USB listing, per Sync Module.
@@ -158,6 +162,34 @@ class Recordings:
                 if self.state["seen"].get(key, {}).get("network_id") == network_id
             )
         return counts
+
+    def usb_usage(self, network_id: int) -> dict | None:
+        """Recordings on the USB drive(s) of one Blink system, from the latest listing.
+
+        Blink reports no capacity or free space, only the size of each clip.
+        The used space is the sum of those sizes, so it is slightly lower than
+        what the file system uses. None until the drive has been listed.
+        """
+        modules = [
+            module.id
+            for module in self.client.modules.values()
+            if module.network_id == network_id and module.id in self.listed
+        ]
+        if not modules:
+            return None
+        keys = set().union(*(self.listed[module_id] for module_id in modules))
+        used = sum(int(self.state["seen"].get(key, {}).get("size") or 0) for key in keys)
+        return {"clips": len(keys), "bytes": used}
+
+    def usb_capacity_gb(self, network_id: int) -> float:
+        return float(self.state["usb_capacity_gb"].get(str(network_id), 0))
+
+    async def set_usb_capacity_gb(self, network_id: int, value: float) -> None:
+        if value < 0:
+            raise BlinkError("USB drive size cannot be negative")
+        self.state["usb_capacity_gb"][str(network_id)] = value
+        await self.save(self.state)
+        self._report()
 
     @property
     def archive_bytes(self) -> int:
@@ -242,7 +274,7 @@ class Recordings:
                     )
                     if clip.key not in self.state["seen"] and not baseline:
                         new.append(clip)
-                        if self.automatic:
+                        if self.automatic and self.camera_archived(clip.camera_key):
                             self.state["pending"].append(clip.key)
                             self._track_added(1)
                     self.state["seen"][clip.key] = clip.to_dict()
@@ -475,6 +507,44 @@ class Recordings:
         value = self.state["seen"].get(key)
         return Clip(**value) if value else None
 
+    def camera_archived(self, camera_key: str) -> bool:
+        return camera_key not in self.state["excluded_cameras"]
+
+    async def set_camera_archived(self, camera_key: str, enabled: bool) -> None:
+        """Turn archiving of one camera's recordings on or off (fork addition).
+
+        Turning it off also removes that camera's recordings from the automatic
+        and backlog queues. Recordings made while it is off are not archived
+        later; use the backlog to archive them after turning it on again.
+        """
+        async with self._lock:
+            excluded = set(self.state["excluded_cameras"])
+            if enabled:
+                excluded.discard(camera_key)
+            else:
+                excluded.add(camera_key)
+            self.state["excluded_cameras"] = sorted(excluded)
+            if not enabled:
+                for queue in ("pending", "backlog"):
+                    kept = [key for key in self.state[queue] if not self._excluded(key)]
+                    removed = len(self.state[queue]) - len(kept)
+                    self.state[queue] = kept
+                    self.progress["total"] = max(self.progress["total"] - removed, 0)
+            await self.save(self.state)
+            self._track_reset_if_idle()
+            self._report()
+
+    def set_retention(self, days: int, max_gb: float) -> None:
+        """Apply new retention limits without a reload; used on the next refresh."""
+        if days < 0 or max_gb < 0:
+            raise BlinkError("Retention limits cannot be negative")
+        self.retention_days = days
+        self.retention_max_bytes = int(max_gb * 1024**3)
+
+    def _excluded(self, key: str) -> bool:
+        clip = self._clip(key)
+        return clip is not None and clip.camera_key in self.state["excluded_cameras"]
+
     async def queue_backlog(self, days: int) -> int:
         """Queue USB clips recorded in the last `days` days that are not archived yet.
 
@@ -496,6 +566,7 @@ class Recordings:
                 and clip.source == "usb"
                 and key not in queued
                 and key not in self.state["archive"]
+                and self.camera_archived(clip.camera_key)
                 and datetime.fromisoformat(clip.created_at) >= cutoff
             ]
             added.sort(key=lambda clip: clip.created_at, reverse=True)

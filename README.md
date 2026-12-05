@@ -168,6 +168,54 @@ archive is larger than the limit, recordings are removed oldest first, by their
 recording time, until it fits. Choose either limit, both, or neither (`0` for both
 keeps everything).
 
+### Dashboard controls for the archive (fork addition)
+
+These entities change archive settings without opening the options dialog and
+without reloading the integration. Changes are used on the next refresh.
+
+| Entity | Device | Purpose |
+| --- | --- | --- |
+| Archive retention (select) | Blink Live | `Keep everything`, `By age (days)`, `By folder size (GB)` or `By age and folder size`. |
+| Archive retention days (number) | Blink Live | Days used when the mode includes age. |
+| Archive size limit (number) | Blink Live | GB used when the mode includes folder size. |
+| Archive recordings (switch) | each camera | On by default. Off: new recordings of this camera are not archived. |
+
+- The day and size values are kept while their limit is switched off, so you can
+  switch between modes without entering them again. Switching a limit on that
+  has no value yet starts with 30 days or 10 GB.
+- Older setups without a mode use the values as before: a value above `0` means
+  that limit is on.
+- The options dialog shows the limits that currently apply (`0` for a limit that
+  is off). Saving it sets the mode from those values.
+- **Archive recordings off** also removes that camera's recordings from the
+  automatic and backlog queues. Its recordings stay on the USB drive and are not
+  deleted there, also not with *Delete USB original after archiving*. Recordings
+  made while it was off are not archived later automatically; after switching it
+  on again, use the USB backlog for them. Files already in the archive are kept.
+  The setting is stored with the archive index and also works while the camera
+  is offline.
+
+### USB drive usage (fork addition)
+
+Blink reports the size of every clip on the USB drive, but **not the capacity of
+the drive or its free space**. Each **Blink Live System** device therefore has:
+
+| Entity | Purpose |
+| --- | --- |
+| USB recordings (sensor, GB) | Sum of the clip sizes in the latest USB listing. Attributes: `recordings`, `used_gb`, `drive_size_gb`, `free_gb`, `storage_status`. |
+| USB drive size (number, GB) | Enter the size of the USB drive once, for example `32`. `0` means unknown. |
+| USB fill level (sensor, %) | USB recordings divided by USB drive size. Unavailable until a drive size is entered. |
+
+The values are estimates: file system overhead is not included, so the drive is
+a little fuller than shown. A drive with a few hundred MB left can already report
+`memory_full` (see [Full USB drives](#full-usb-drives-fork-addition)); the
+`storage_status` attribute shows that value. The sensors are updated after every
+USB listing.
+
+Debug logging lists the storage-related fields Blink sends for each Sync Module
+once per start (`Blink Live sync module storage fields: ...`). If your system
+reports a capacity there, please open an issue with that log line.
+
 ### Deleting USB originals after archiving (fork addition)
 
 > **After a USB original is deleted, the archive file is the only copy of that

@@ -5,11 +5,13 @@ from homeassistant.const import STATE_ON
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .blink_live_client import AuthError, BlinkError
-from .const import DOMAIN
+from .const import DOMAIN, archive_signal
 from .entity import BlinkLiveEntity
 
 
@@ -25,6 +27,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
             if key not in known:
                 known.add(key)
                 entities.append(BlinkMotionDetectionSwitch(coordinator, device))
+                entities.append(BlinkArchiveRecordingsSwitch(coordinator, device))
                 if device.kind == "doorbell":
                     entities.append(BlinkRingOnMotionSwitch(coordinator, device))
         for network_id, network in coordinator.client.networks.items():
@@ -161,3 +164,46 @@ class BlinkRingOnMotionSwitch(BlinkLiveEntity, SwitchEntity, RestoreEntity):
     async def async_will_remove_from_hass(self):
         await super().async_will_remove_from_hass()
         self.coordinator.ring_on_motion.pop(self.device_key, None)
+
+
+class BlinkArchiveRecordingsSwitch(BlinkLiveEntity, SwitchEntity):
+    """Fork addition: archive this camera's recordings (on by default).
+
+    Off: new recordings of this camera are not downloaded and stay on the USB
+    drive; queued ones are removed from the queues. Already archived files are
+    kept. Stored with the archive index, so it also works while the camera is
+    offline.
+    """
+
+    _attr_name = "Archive recordings"
+    _attr_icon = "mdi:archive-arrow-down"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator, device):
+        super().__init__(coordinator, device, "archive_recordings")
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                archive_signal(self.coordinator.entry.entry_id),
+                self.async_write_ha_state,
+            )
+        )
+
+    @property
+    def available(self):
+        return self.coordinator.recordings is not None and self.device is not None
+
+    @property
+    def is_on(self):
+        return self.coordinator.recordings.camera_archived(self.device_key)
+
+    async def async_turn_on(self, **kwargs):
+        await self.coordinator.recordings.set_camera_archived(self.device_key, True)
+        self.async_write_ha_state()
+
+    async def async_turn_off(self, **kwargs):
+        await self.coordinator.recordings.set_camera_archived(self.device_key, False)
+        self.async_write_ha_state()

@@ -13,7 +13,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .blink_live_client import AuthError, BlinkClient, BlinkError, VerificationRequired
 from .blink_live_client.auth import REDIRECT
-from .const import DEFAULT_OPTIONS, DOMAIN
+from .const import DEFAULT_OPTIONS, DOMAIN, effective_retention, retention_mode
 from .http_events import EVENT_TYPES, METHODS, validate_rule
 
 
@@ -134,6 +134,7 @@ class BlinkLiveOptionsFlow(config_entries.OptionsFlow):
     async def async_step_general(self, user_input=None):
         errors = {}
         options = {**DEFAULT_OPTIONS, **self.config_entry.options}
+        options["retention_days"], options["retention_max_gb"] = effective_retention(options)
         if user_input is not None:
             directory = user_input["archive_directory"].strip()
             if user_input["automatic_downloads"] or directory:
@@ -146,7 +147,13 @@ class BlinkLiveOptionsFlow(config_entries.OptionsFlow):
                 if not valid:
                     errors["archive_directory"] = "invalid_directory"
             if not errors:
-                return self._save({**user_input, "archive_directory": directory})
+                # The form shows the limits that apply; saving it sets the mode from them.
+                mode = retention_mode(
+                    {key: user_input[key] for key in ("retention_days", "retention_max_gb")}
+                )
+                return self._save(
+                    {**user_input, "archive_directory": directory, "retention_mode": mode}
+                )
             options.update(user_input)
         return self.async_show_form(
             step_id="general",
