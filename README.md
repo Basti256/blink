@@ -1,5 +1,15 @@
 # Home Assistant Blink Camera Live Video Integration
 
+> **This is a fork with additional features.** It is based on
+> [madmachinations/blink](https://github.com/madmachinations/blink) (Blink Live) and
+> adds the fix from upstream PR
+> [#8](https://github.com/madmachinations/blink/pull/8) (UUID `Client-Id` header)
+> plus USB storage management: deleting USB originals after archiving, archiving
+> the existing USB backlog, background USB deletion, full USB drives, an archive
+> size limit and archive progress sensors. Sections marked **(fork addition)**
+> describe these features. Prefer the upstream repository once the features you
+> need are available there.
+
 **Live video, recordings and Blink camera controls for Home Assistant.**
 
 Bring on-demand Blink camera video with listening audio into Home Assistant,
@@ -19,6 +29,7 @@ HA's official Blink integration with separate credentials, devices and entities.
 | Camera thumbnails | Blink's latest stored image displayed without waking the camera, plus an action to take a fresh snapshot. |
 | USB and cloud recordings | Discover and download clips from Sync Module USB storage, Blink cloud storage, or both. |
 | Optional recording archive | Automatic downloads, configurable local retention and playback in HA's Media browser. |
+| USB storage management (fork addition) | Archive the existing USB backlog by age, delete USB originals after archiving or in the background, keep reading full drives, limit the archive by size, and follow progress with sensors. |
 | Motion sensors | Live notification-driven Motion sensors per camera; recording-derived detection remains available when live events are disabled. |
 | Camera controls | Enable or disable motion detection on individual cameras and doorbells. |
 | System controls | Arm or disarm each Blink system. |
@@ -77,8 +88,9 @@ share callback URLs or credential files.
 
 ### HACS installation
 
-1. Add [madmachinations/blink](https://github.com/madmachinations/blink) as a custom
-   **Integration** repository in HACS.
+1. Add [Basti256/blink](https://github.com/Basti256/blink) (this fork) or
+   [madmachinations/blink](https://github.com/madmachinations/blink) (upstream, without
+   the fork additions) as a custom **Integration** repository in HACS.
 2. Download Blink Live and restart HA.
 3. Follow manual installation steps 3–5 above.
 
@@ -96,6 +108,7 @@ event delivery have their own options sections and can be enabled independently.
 | Automatic downloads | Off | Archive newly discovered recordings when enabled. |
 | Archive directory | Empty | Text field requiring the full absolute filesystem path to the archive folder, as seen by the running HA process. For a folder inside your HA configuration directory, use that directory's actual absolute path: `/config/videos` if HA's configuration is at `/config`. The archive folder must already exist, be writable and persistent, and be included in `allowlist_external_dirs`. A separate persistent directory outside the configuration directory is also supported. |
 | Retention | 30 days | Keep local copies for this many days after saving; `0` retains indefinitely. |
+| Archive size limit (fork addition) | 0 (no limit) | Keep the archive below this many GB; the oldest recordings are removed first. Works together with Retention: whichever limit is reached first applies. |
 | Delete USB original after archiving | Off | After a USB clip is saved to the configured archive directory and verified, delete it from the Sync Module's USB drive. **Cannot be undone.** See below. |
 | Poll interval | 60 seconds | Refresh devices and discover completed recordings; minimum 30 seconds. |
 | Maximum live session | 60 seconds | Limit live sessions; maximum 300 seconds. |
@@ -146,6 +159,11 @@ archiving is enabled; disabling automatic downloads also stops scheduled pruning
 Age is measured from local save time. Unrelated or replaced files are left alone;
 Blink's own cloud expiration policy still applies.
 
+The archive size limit (fork addition) counts only indexed archive files. When the
+archive is larger than the limit, recordings are removed oldest first, by their
+recording time, until it fits. Choose either limit, both, or neither (`0` for both
+keeps everything).
+
 ### Deleting USB originals after archiving (fork addition)
 
 Blink never removes Local Storage clips from the USB drive by itself; they stay
@@ -165,12 +183,68 @@ The integration resolves the current USB manifest first (manifest IDs change)
 and then asks the Sync Module to delete that clip. If the clip is already gone,
 nothing happens. If the deletion fails, the archive copy is kept, the USB
 original stays on the drive, and a warning is logged; there is no automatic
-retry for that clip. Clips that existed before the option was enabled (the
-historical baseline) are not downloaded automatically and therefore never
-deleted.
+retry for that clip. Clips that were on the drive before the first listing (the
+historical baseline) are only archived and deleted when you queue them with
+`blink_live.archive_usb_backlog`.
 
 Archive retention is independent: set retention to `0` to keep the archive
 copies forever, because after deletion they are the only copy.
+
+### Archiving the existing USB backlog (fork addition)
+
+Clips that were already on the drive when a USB source was first listed form the
+historical baseline and are not archived automatically. Run
+`blink_live.archive_usb_backlog` with `days` to queue the baseline clips recorded
+within that many past days. Only clips that are on the drive and not archived yet
+are queued. Automatic downloads and an archive directory are required.
+
+The backlog is processed in the background, newest recording first. Each refresh
+spends at most 60 seconds on it, so new recordings and normal polling continue in
+between. A busy hub pauses the backlog until a later refresh. A clip that has
+disappeared from the drive is skipped with a warning. With **Delete USB original
+after archiving** enabled, every archived backlog clip is removed from the drive
+as well, which frees space step by step. The queue survives restarts.
+
+Each USB clip is relayed from the Sync Module through Blink's servers before it is
+downloaded, so a full drive can take hours. `blink_live.cancel_usb_queues` stops
+the backlog and any USB deletion; new recordings keep being archived.
+
+### Deleting USB recordings in the background (fork addition)
+
+`blink_live.delete_usb_clips` queues USB recordings for deletion:
+
+| Scope | Deletes |
+| --- | --- |
+| `archived` | Only clips with an archive copy that is re-verified when queuing. |
+| `all` | Every clip on the drive. Requires `confirm: true`. |
+
+**Deletion cannot be undone.** It runs in the background with the same 60 second
+budget per refresh, in batches that share one manifest listing per Sync Module.
+Clips that are already gone count as done. A failed batch is logged and dropped,
+so one bad clip cannot block the queue; run the action again to retry.
+
+### Full USB drives (fork addition)
+
+A full drive can no longer record, but its clips can still be listed, downloaded
+and deleted, which is how it gets space back. Blink Live treats the USB storage
+status values `active` and `full` as readable. Each Sync Module's status is
+logged at info level when it changes, for example
+`Blink Live USB storage status: full (readable=True)`. If a full drive reports a
+different value on your system, it stays unreadable; please report the logged
+value.
+
+### Archive progress sensors (fork addition)
+
+| Sensor | State | Attributes |
+| --- | --- | --- |
+| Blink Live archive queue | Recordings waiting: new recordings, USB backlog and USB deletions. | `new_recordings`, `usb_backlog`, `usb_deletions`, `operation` |
+| Blink Live archive progress | Percent of the current run that is finished; `100` when idle. | `active`, `total`, `done`, `failed`, `current_clip`, `current_clip_percent` |
+| Blink Live archive size | Size of all indexed archive files in GB. | `recordings`, `size_limit_gb` |
+
+A run starts when the first item is queued and ends when all queues are empty.
+`current_clip_percent` shows the download of the clip in progress when Blink
+reports its size. Use the progress sensor in a dashboard, for example with a gauge
+or a tile card.
 
 ## Cameras, motion and doorbells
 
@@ -384,6 +458,9 @@ rule. These values are excluded from integration diagnostics and routine logs.
 | `blink_live.take_snapshot` | Take a new thumbnail for a camera and refresh its cached image. |
 | `blink_live.refresh_clips` | Discover recordings now; optionally supply `entry_id` to select an account. |
 | `blink_live.download_clip` | Download a known clip using camera `entity_id`, stable `clip_id`, and optional allowed `directory`. Returns `path` and `clip_id`. |
+| `blink_live.archive_usb_backlog` (fork addition) | Queue USB clips from the last `days` days that are not archived yet. Optional `entry_id`. Returns `queued`. |
+| `blink_live.delete_usb_clips` (fork addition) | Queue USB clips for deletion with `scope` `archived` or `all` (`all` requires `confirm: true`). Optional `entry_id`. Returns `queued`. |
+| `blink_live.cancel_usb_queues` (fork addition) | Stop the USB backlog and USB deletion queues. Optional `entry_id`. Returns `removed`. |
 
 | Event | Meaning |
 | --- | --- |

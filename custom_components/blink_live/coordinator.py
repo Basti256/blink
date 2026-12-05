@@ -28,6 +28,7 @@ from .blink_live_client.rtsp import RtspServer
 from .const import (
     DEFAULT_OPTIONS,
     DOMAIN,
+    archive_signal,
     doorbell_press_signal,
     motion_signal,
     push_signal,
@@ -130,6 +131,10 @@ class BlinkLiveCoordinator(DataUpdateCoordinator):
             self._startup_reconciling = False
 
     @callback
+    def _archive_progress(self):
+        async_dispatcher_send(self.hass, archive_signal(self.entry.entry_id))
+
+    @callback
     def _stream_changed(self, camera_key):
         async_dispatcher_send(self.hass, stream_signal(self.entry.entry_id), camera_key)
 
@@ -217,6 +222,8 @@ class BlinkLiveCoordinator(DataUpdateCoordinator):
             self.options["retention_days"],
             self.options["recording_source"],
             self.options["delete_usb_after_archive"],
+            self.options["retention_max_gb"],
+            self._archive_progress,
         )
         _LOGGER.debug(
             "Blink Live archive state loaded: known=%s archived=%s pending=%s",

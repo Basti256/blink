@@ -9,6 +9,7 @@ PLATFORMS = [
     Platform.BUTTON,
     Platform.BINARY_SENSOR,
     Platform.SWITCH,
+    Platform.SENSOR,
 ]
 
 
@@ -24,6 +25,10 @@ def push_signal(entry_id: str) -> str:
     return f"{DOMAIN}_{entry_id}_push"
 
 
+def archive_signal(entry_id: str) -> str:
+    return f"{DOMAIN}_{entry_id}_archive"
+
+
 def stream_signal(entry_id: str) -> str:
     return f"{DOMAIN}_{entry_id}_stream"
 
@@ -37,6 +42,7 @@ DEFAULT_OPTIONS = {
     "archive_directory": "",
     "retention_days": 30,
     "delete_usb_after_archive": False,
+    "retention_max_gb": 0,
     "recording_source": "usb",
     "motion_timeout": 60,
     "rtsp_enabled": False,
