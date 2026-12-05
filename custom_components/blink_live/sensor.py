@@ -1,4 +1,8 @@
-"""Account-level archive status: queue length, progress and archive size (fork addition)."""
+"""Archive status sensors (fork addition).
+
+Account-level sensors (queue, progress, size) belong to the "Blink Live" device.
+Per-system queue sensors belong to the matching "Blink Live System ..." device.
+"""
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -6,10 +10,11 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import PERCENTAGE, UnitOfInformation
+from homeassistant.core import callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import EntityCategory
 
-from .const import archive_signal
+from .const import account_device_info, archive_signal, network_device_info
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -21,6 +26,19 @@ async def async_setup_entry(hass, entry, async_add_entities):
             BlinkArchiveSize(coordinator),
         ]
     )
+    known_networks = set()
+
+    @callback
+    def add_networks():
+        entities = []
+        for network_id, network in coordinator.client.networks.items():
+            if network_id not in known_networks:
+                known_networks.add(network_id)
+                entities.append(BlinkSystemArchiveQueue(coordinator, network))
+        async_add_entities(entities)
+
+    add_networks()
+    entry.async_on_unload(coordinator.async_add_listener(add_networks))
 
 
 class BlinkArchiveSensor(SensorEntity):
@@ -32,6 +50,7 @@ class BlinkArchiveSensor(SensorEntity):
     def __init__(self, coordinator, suffix):
         self.coordinator = coordinator
         self._attr_unique_id = f"{coordinator.client.account_id}_{suffix}"
+        self._attr_device_info = account_device_info(coordinator.client.account_id)
 
     @property
     def recordings(self):
@@ -123,4 +142,33 @@ class BlinkArchiveSize(BlinkArchiveSensor):
         return {
             "recordings": len(self.recordings.state["archive"]),
             "size_limit_gb": round(limit / 1024**3, 3) if limit else None,
+        }
+
+
+class BlinkSystemArchiveQueue(BlinkArchiveSensor):
+    """Queue length for one Blink system, e.g. to show one building on a dashboard."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Archive queue"
+    _attr_icon = "mdi:tray-full"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = "recordings"
+
+    def __init__(self, coordinator, network):
+        super().__init__(coordinator, f"network_{network.id}_archive_queue")
+        self.network_id = network.id
+        self._attr_device_info = network_device_info(coordinator.client.account_id, network)
+
+    @property
+    def native_value(self):
+        return sum(self.recordings.queued_for_network(self.network_id).values())
+
+    @property
+    def extra_state_attributes(self):
+        counts = self.recordings.queued_for_network(self.network_id)
+        return {
+            "new_recordings": counts["pending"],
+            "usb_backlog": counts["backlog"],
+            "usb_deletions": counts["delete_queue"],
+            "network_id": self.network_id,
         }

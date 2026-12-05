@@ -175,6 +175,9 @@ class BlinkLiveOptionsFlow(config_entries.OptionsFlow):
                     vol.Required(
                         "retention_max_gb", default=options["retention_max_gb"]
                     ): vol.All(vol.Coerce(float), vol.Range(min=0, max=100000)),
+                    vol.Required("archive_layout", default=options["archive_layout"]): vol.In(
+                        ["flat", "by_system", "structured"]
+                    ),
                     vol.Required(
                         "delete_usb_after_archive", default=options["delete_usb_after_archive"]
                     ): bool,

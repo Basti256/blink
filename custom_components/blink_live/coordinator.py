@@ -224,6 +224,8 @@ class BlinkLiveCoordinator(DataUpdateCoordinator):
             self.options["delete_usb_after_archive"],
             self.options["retention_max_gb"],
             self._archive_progress,
+            self.options["archive_layout"],
+            dt_util.get_time_zone(self.hass.config.time_zone) or dt_util.UTC,
         )
         _LOGGER.debug(
             "Blink Live archive state loaded: known=%s archived=%s pending=%s",
