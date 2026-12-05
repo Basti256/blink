@@ -6,7 +6,8 @@
 > [#8](https://github.com/madmachinations/blink/pull/8) (UUID `Client-Id` header)
 > plus USB storage management: deleting USB originals after archiving, archiving
 > the existing USB backlog, background USB deletion, full USB drives, an archive
-> size limit and archive progress sensors. Sections marked **(fork addition)**
+> size limit, readable archive folder layouts and archive progress sensors.
+> Sections marked **(fork addition)**
 > describe these features. Prefer the upstream repository once the features you
 > need are available there.
 
@@ -29,7 +30,7 @@ HA's official Blink integration with separate credentials, devices and entities.
 | Camera thumbnails | Blink's latest stored image displayed without waking the camera, plus an action to take a fresh snapshot. |
 | USB and cloud recordings | Discover and download clips from Sync Module USB storage, Blink cloud storage, or both. |
 | Optional recording archive | Automatic downloads, configurable local retention and playback in HA's Media browser. |
-| USB storage management (fork addition) | Archive the existing USB backlog by age, delete USB originals after archiving or in the background, keep reading full drives, limit the archive by size, and follow progress with sensors. |
+| USB storage management (fork addition) | Archive the existing USB backlog by age, delete USB originals after archiving or in the background, keep reading full drives, limit the archive by size, sort the archive by system, camera and day, and follow progress with sensors. |
 | Motion sensors | Live notification-driven Motion sensors per camera; recording-derived detection remains available when live events are disabled. |
 | Camera controls | Enable or disable motion detection on individual cameras and doorbells. |
 | System controls | Arm or disarm each Blink system. |
@@ -109,6 +110,7 @@ event delivery have their own options sections and can be enabled independently.
 | Archive directory | Empty | Text field requiring the full absolute filesystem path to the archive folder, as seen by the running HA process. For a folder inside your HA configuration directory, use that directory's actual absolute path: `/config/videos` if HA's configuration is at `/config`. The archive folder must already exist, be writable and persistent, and be included in `allowlist_external_dirs`. A separate persistent directory outside the configuration directory is also supported. |
 | Retention | 30 days | Keep local copies for this many days after saving; `0` retains indefinitely. |
 | Archive size limit (fork addition) | 0 (no limit) | Keep the archive below this many GB; the oldest recordings are removed first. Works together with Retention: whichever limit is reached first applies. |
+| Archive layout (fork addition) | `flat` | `flat`, `by_system` or `structured`. Controls folders and file names of new archive files. See [Archive layouts](#archive-layouts-fork-addition). |
 | Delete USB original after archiving | Off | After a USB clip is saved to the configured archive directory and verified, delete it from the Sync Module's USB drive. **Cannot be undone.** See below. |
 | Poll interval | 60 seconds | Refresh devices and discover completed recordings; minimum 30 seconds. |
 | Maximum live session | 60 seconds | Limit live sessions; maximum 300 seconds. |
@@ -145,7 +147,8 @@ Enable the integration's **debug logging** before reproducing a sync problem.
 It captures successful API/media connections, HTTP status and timing, bounded
 JSON summaries, hub command waits/completion, listing/baseline/new-clip counts,
 and each download's start, byte progress, failure or successful local commit.
-The stable clip ID in download logs matches `blink-live-CLIP_ID.mp4`. A
+The stable clip ID in download logs matches `blink-live-CLIP_ID.mp4` with the
+`flat` archive layout; download logs also state the layout. A
 `Download completed` entry means the file and archive index have been committed;
 `Download started` alone does not mean a local copy exists yet.
 
@@ -189,6 +192,37 @@ historical baseline) are only archived and deleted when you queue them with
 
 Archive retention is independent: set retention to `0` to keep the archive
 copies forever, because after deletion they are the only copy.
+
+### Archive layouts (fork addition)
+
+The archive layout decides where new archive files are written and how they are
+named. It only applies to downloads into the configured archive directory;
+`blink_live.download_clip` with another `directory` always uses the `flat` name.
+
+| Layout | Path below the archive directory |
+| --- | --- |
+| `flat` (default) | `blink-live-CLIP_ID.mp4`, all files in one folder, as upstream. |
+| `by_system` | `SYSTEM/YYYY-MM-DD_HH-MM-SS_CAMERA.mp4`, one folder per Blink system. |
+| `structured` | `SYSTEM/CAMERA/YYYY-MM-DD/YYYY-MM-DD_HH-MM-SS_CAMERA.mp4` |
+
+For example, with `structured` a clip from the camera "Aussen" of the system
+"Sonnenhof" recorded on 27 November 2026 at 14:32:05 local time is saved as
+`Sonnenhof/Aussen/2026-11-27/2026-11-27_14-32-05_Aussen.mp4`.
+
+- Dates and times use Home Assistant's configured time zone.
+- With `by_system` and `structured`, the file modification time is set to the
+  recording time, so file managers, Nextcloud, Immich and gallery cards sort
+  recordings correctly, including backlog downloads made days later.
+- `SYSTEM` and `CAMERA` are the names from the Blink app, made safe for file
+  systems: letters (including umlauts), digits, spaces, `-`, `_` and `.` are kept,
+  anything else becomes `_`, and names are limited to 64 characters. Renaming a
+  system or camera in the Blink app only affects new files.
+- Two recordings of the same camera in the same second never overwrite each
+  other; the second one gets a short clip ID suffix.
+- Retention and the size limit remove folders that became empty, but never the
+  archive directory itself.
+- Changing the layout does not move existing files. They stay indexed and keep
+  playing in the Media browser and keep counting for retention.
 
 ### Archiving the existing USB backlog (fork addition)
 
@@ -236,11 +270,20 @@ logged value.
 
 ### Archive progress sensors (fork addition)
 
+Account-level entities are grouped on a **Blink Live** device: the three archive
+sensors below and, with live events enabled, the Blink Live events connection
+sensor.
+
 | Sensor | State | Attributes |
 | --- | --- | --- |
 | Blink Live archive queue | Recordings waiting: new recordings, USB backlog and USB deletions. | `new_recordings`, `usb_backlog`, `usb_deletions`, `operation` |
 | Blink Live archive progress | Percent of the current run that is finished; `100` when idle. | `active`, `total`, `done`, `failed`, `current_clip`, `current_clip_percent` |
 | Blink Live archive size | Size of all indexed archive files in GB. | `recordings`, `size_limit_gb` |
+
+Each **Blink Live System** device additionally has an **Archive queue** sensor
+with the same counts for that system only, for example to show one building on
+a dashboard. Its attributes are `new_recordings`, `usb_backlog`, `usb_deletions`
+and `network_id`.
 
 A run starts when the first item is queued and ends when all queues are empty.
 `current_clip_percent` shows the download of the clip in progress when Blink
