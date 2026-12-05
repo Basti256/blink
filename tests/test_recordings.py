@@ -661,3 +661,48 @@ async def test_modified_files_stay_indexed(module, clip, memory, tmp_path):
     path.write_bytes(b"changed")
     await recordings.refresh()
     assert clip.key in recordings.state["archive"]
+
+
+async def test_camera_archiving_can_be_switched_off(module, clip, memory, tmp_path):
+    """Fork addition: recordings of an excluded camera are not queued or archived."""
+    client = FakeClient(module, [])
+    recordings = Recordings(client, {}, memory.save, memory.notify, tmp_path, automatic=True)
+    await recordings.refresh()  # baseline
+    queued = replace(clip, id="queued")
+    recordings.state["seen"][queued.key] = queued.to_dict()
+    recordings.state["pending"] = [queued.key]
+    await recordings.set_camera_archived(clip.camera_key, False)
+    assert recordings.state["pending"] == []  # removed from the queue
+    assert not recordings.camera_archived(clip.camera_key)
+    client.listed = [clip]
+    await recordings.refresh()
+    assert recordings.state["archive"] == {}
+    assert clip.key in recordings.state["seen"]  # still known, stays on USB
+    assert await recordings.queue_backlog(365) == 0
+    await recordings.set_camera_archived(clip.camera_key, True)
+    assert await recordings.queue_backlog(365) == 1
+
+
+async def test_usb_usage_and_capacity_per_system(module, clip, memory, tmp_path):
+    """Fork addition: used space is the sum of listed clip sizes."""
+    first, second = replace(clip, id="a", size=3 * 1024**2), replace(clip, id="b", size=1024**2)
+    client = FakeClient(module, [first, second])
+    recordings = Recordings(client, {}, memory.save, memory.notify, tmp_path)
+    assert recordings.usb_usage(module.network_id) is None  # not listed yet
+    await recordings.refresh()
+    assert recordings.usb_usage(module.network_id) == {"clips": 2, "bytes": 4 * 1024**2}
+    assert recordings.usb_usage(module.network_id + 1) is None
+    assert recordings.usb_capacity_gb(module.network_id) == 0
+    await recordings.set_usb_capacity_gb(module.network_id, 32)
+    assert recordings.state["usb_capacity_gb"] == {str(module.network_id): 32}
+    with pytest.raises(BlinkError):
+        await recordings.set_usb_capacity_gb(module.network_id, -1)
+
+
+async def test_retention_can_change_without_reload(module, clip, memory, tmp_path):
+    recordings = Recordings(FakeClient(module, []), {}, memory.save, memory.notify, tmp_path)
+    recordings.set_retention(7, 1.5)
+    assert recordings.retention_days == 7
+    assert recordings.retention_max_bytes == int(1.5 * 1024**3)
+    with pytest.raises(BlinkError):
+        recordings.set_retention(-1, 0)

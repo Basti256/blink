@@ -11,6 +11,8 @@ PLATFORMS = [
     Platform.BINARY_SENSOR,
     Platform.SWITCH,
     Platform.SENSOR,
+    Platform.SELECT,
+    Platform.NUMBER,
 ]
 
 
@@ -75,3 +77,29 @@ DEFAULT_OPTIONS = {
     "http_events_enabled": False,
     "http_event_rules": [],
 }
+
+
+# Fork addition: retention mode, selectable in the dashboard. The day and size
+# values are kept while their limit is switched off.
+RETENTION_MODES = ("off", "days", "size", "days_and_size")
+RETENTION_OPTIONS = ("retention_mode", "retention_days", "retention_max_gb")
+DEFAULT_RETENTION_DAYS = 30
+DEFAULT_RETENTION_GB = 10.0
+
+
+def retention_mode(options) -> str:
+    """Configured mode; without one (older setups) it follows the values."""
+    mode = options.get("retention_mode")
+    if mode in RETENTION_MODES:
+        return mode
+    days = options.get("retention_days", 0) > 0
+    size = options.get("retention_max_gb", 0) > 0
+    return "days_and_size" if days and size else "days" if days else "size" if size else "off"
+
+
+def effective_retention(options) -> tuple[int, float]:
+    """(days, GB) that apply; 0 switches a limit off."""
+    mode = retention_mode(options)
+    days = options.get("retention_days", 0) if mode in ("days", "days_and_size") else 0
+    size = options.get("retention_max_gb", 0) if mode in ("size", "days_and_size") else 0
+    return int(days), float(size)

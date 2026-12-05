@@ -11,7 +11,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 
 from .blink_live_client import AuthError, BlinkError
-from .const import DOMAIN, PLATFORMS
+from .const import DEFAULT_OPTIONS, DOMAIN, PLATFORMS, RETENTION_OPTIONS
 from .coordinator import BlinkLiveCoordinator
 from .snapshot import async_setup_snapshots
 
@@ -225,6 +225,18 @@ async def async_setup_entry(hass, entry):
 
 
 async def _options_updated(hass, entry):
+    coordinator = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if coordinator is not None:
+        changed = {
+            key
+            for key in {*coordinator.options, *entry.options}
+            if coordinator.options.get(key) != {**DEFAULT_OPTIONS, **entry.options}.get(key)
+        }
+        if changed and changed <= set(RETENTION_OPTIONS):
+            # Fork addition: dashboard retention controls apply without a reload.
+            coordinator.apply_retention(entry.options)
+            hass.async_create_task(coordinator.recordings.prune())
+            return
     await hass.config_entries.async_reload(entry.entry_id)
 
 
