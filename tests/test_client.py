@@ -404,7 +404,8 @@ async def test_usb_delete_rejects_cloud_and_foreign_clips(module, clip):
 
 
 @pytest.mark.parametrize(
-    ("status", "readable"), [("active", True), ("full", True), ("", False), ("inactive", False)]
+    ("status", "readable"),
+    [("active", True), ("full", True), ("memory_full", True), ("", False), ("inactive", False)],
 )
 async def test_full_usb_drive_stays_readable(status, readable):
     async with aiohttp.ClientSession() as session:

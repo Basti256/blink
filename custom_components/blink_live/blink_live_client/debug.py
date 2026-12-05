@@ -10,7 +10,7 @@ _FIELDS = frozenset({
 })
 _STATUSES = frozenset({
     "complete", "done", "failed", "pending", "running", "busy", "active", "inactive",
-    "online", "offline", "success", "full",
+    "online", "offline", "success", "full", "memory_full",
 })
 
 

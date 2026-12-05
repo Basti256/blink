@@ -23,7 +23,7 @@ _LOGGER = logging.getLogger(__name__)
 
 # A full drive can no longer record, but its clips can still be listed,
 # downloaded and deleted, which is exactly how it gets space back.
-USB_READABLE_STATUSES = frozenset({"active", "full"})
+USB_READABLE_STATUSES = frozenset({"active", "full", "memory_full"})
 
 
 def remote_id(value) -> str:
