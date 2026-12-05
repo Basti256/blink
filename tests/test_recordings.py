@@ -516,3 +516,114 @@ async def test_progress_callback_and_counts(module, clip, memory, tmp_path):
     assert recordings.progress["total"] == 1
     await recordings.refresh()
     assert calls
+
+
+# ---- Fork additions: archive layouts ----
+
+from datetime import datetime  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+from zoneinfo import ZoneInfo  # noqa: E402
+
+from blink_live_client.recordings import safe_name  # noqa: E402
+
+
+class LayoutClient(DeletingClient):
+    def __init__(self, module, clips, device):
+        super().__init__(module, clips)
+        self.networks = {module.network_id: SimpleNamespace(id=2, name="Halle/Süd")}
+        self.devices = {device.key: SimpleNamespace(name="Außen")}
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("Außen", "Außen"),
+        ("Halle/Süd", "Halle_Süd"),
+        ("..", "unknown"),
+        ("  a   b  ", "a b"),
+        ("", "unknown"),
+        ("x" * 100, "x" * 64),
+    ],
+)
+def test_safe_name(value, expected):
+    assert safe_name(value) == expected
+
+
+async def _layout_archive(layout, module, clip, device, memory, tmp_path, clips=None):
+    client = LayoutClient(module, clips or [clip], device)
+    recordings = Recordings(
+        client,
+        {},
+        memory.save,
+        memory.notify,
+        tmp_path,
+        automatic=True,
+        archive_layout=layout,
+        local_timezone=ZoneInfo("Europe/Berlin"),
+    )
+    await recordings.refresh()  # baseline
+    return recordings
+
+
+async def test_structured_layout_path_and_recording_time(module, clip, device, memory, tmp_path):
+    recordings = await _layout_archive("structured", module, clip, device, memory, tmp_path)
+    path = await recordings.download(clip.key)
+    # 12:00 UTC on 2026-10-19 is 14:00 in Berlin (CEST).
+    assert path == tmp_path / "Halle_Süd" / "Außen" / "2026-10-19" / (
+        "2026-10-19_14-00-00_Außen.mp4"
+    )
+    recorded = datetime.fromisoformat(clip.created_at).timestamp()
+    assert path.stat().st_mtime == pytest.approx(recorded)
+    assert archive_file(recordings.state["archive"][clip.key]) == path
+
+
+async def test_by_system_layout_path(module, clip, device, memory, tmp_path):
+    recordings = await _layout_archive("by_system", module, clip, device, memory, tmp_path)
+    path = await recordings.download(clip.key)
+    assert path == tmp_path / "Halle_Süd" / "2026-10-19_14-00-00_Außen.mp4"
+
+
+async def test_flat_layout_unchanged(module, clip, device, memory, tmp_path):
+    recordings = await _layout_archive("flat", module, clip, device, memory, tmp_path)
+    path = await recordings.download(clip.key)
+    assert path == tmp_path / f"blink-live-{clip.key}.mp4"
+
+
+async def test_same_second_recordings_never_overwrite(module, clip, device, memory, tmp_path):
+    twin = replace(clip, id="9")
+    recordings = await _layout_archive(
+        "structured", module, clip, device, memory, tmp_path, clips=[clip, twin]
+    )
+    first = await recordings.download(clip.key)
+    second = await recordings.download(twin.key)
+    assert first != second
+    assert second.name == f"2026-10-19_14-00-00_Außen_{twin.key[:8]}.mp4"
+    assert first.exists() and second.exists()
+
+
+async def test_pruning_removes_empty_folders_but_not_archive(
+    module, clip, device, memory, tmp_path
+):
+    recordings = await _layout_archive("structured", module, clip, device, memory, tmp_path)
+    path = await recordings.download(clip.key)
+    recordings.retention_max_bytes = 1  # smaller than any recording
+    await recordings.prune()
+    assert not path.exists()
+    assert not (tmp_path / "Halle_Süd").exists()
+    assert tmp_path.exists()
+
+
+async def test_unknown_layout_rejected(module, clip, memory, tmp_path):
+    with pytest.raises(BlinkError, match="layout"):
+        Recordings(
+            DeletingClient(module, [clip]), {}, memory.save, memory.notify, tmp_path,
+            archive_layout="nested",
+        )
+
+
+async def test_queue_counts_per_system(module, clip, memory, tmp_path):
+    client = DeletingClient(module, [clip])
+    recordings = await _baselined(client, memory, tmp_path)
+    await recordings.queue_backlog(3650)
+    assert recordings.queued_for_network(2) == {"pending": 0, "backlog": 1, "delete_queue": 0}
+    assert recordings.queued_for_network(99) == {"pending": 0, "backlog": 0, "delete_queue": 0}
