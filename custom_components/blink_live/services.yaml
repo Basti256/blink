@@ -80,9 +80,39 @@ delete_usb_clips:
       description: Optional Blink Live entry ID; omit to use all loaded accounts.
       selector:
         text:
+usb_cleanup:
+  name: USB cleanup
+  description: Archive the last recorded days of each Blink system's USB drive and optionally delete all older USB recordings. Days are counted back from the newest recording on the drive. Runs in the background until done, also for recordings Blink only lists after others were deleted. Requires automatic downloads and an archive directory. Deleting cannot be undone.
+  fields:
+    recorded_days:
+      name: Recorded days
+      description: Number of recorded days to archive, counted back from the newest recording on each drive (that day included).
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 3650
+          unit_of_measurement: days
+    delete_older:
+      name: Delete older recordings
+      description: Delete all USB recordings older than these days, without archiving them.
+      default: false
+      selector:
+        boolean:
+    confirm:
+      name: Confirm
+      description: Required when deleting older recordings.
+      default: false
+      selector:
+        boolean:
+    entry_id:
+      name: Configuration entry
+      description: Optional Blink Live entry ID; omit to use all loaded accounts.
+      selector:
+        text:
 cancel_usb_queues:
   name: Cancel USB queues
-  description: Stop a running USB backlog or USB deletion. New recordings keep being archived.
+  description: Stop a running USB backlog, USB deletion or USB cleanup. New recordings keep being archived.
   fields:
     entry_id:
       name: Configuration entry

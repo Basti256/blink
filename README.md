@@ -344,6 +344,40 @@ budget per refresh, in batches that share one manifest listing per Sync Module.
 Clips that are already gone count as done. A failed batch is logged and dropped,
 so one bad clip cannot block the queue; run the action again to retry.
 
+### Cleaning up a USB drive (fork addition)
+
+`blink_live.usb_cleanup` keeps the last recorded days of each Blink system and,
+if wanted, deletes everything older from the USB drive:
+
+```yaml
+action: blink_live.usb_cleanup
+data:
+  recorded_days: 14
+  delete_older: true
+  confirm: true
+```
+
+- Days are counted back from the **newest recording on the drive**, in local
+  time, that day included. A drive that stopped recording because it is full
+  therefore keeps its last 14 recorded days, not the last 14 calendar days.
+- Recordings in that period are archived (newest first) and, with *Delete USB
+  original after archiving*, then deleted from the drive. Cameras with
+  *Archive recordings* off are skipped and keep their recordings on the drive.
+- With `delete_older: true`, all older recordings are deleted from the drive
+  **without archiving**. This cannot be undone.
+- Blink lists only part of a full drive (about 1000 recordings have been
+  observed). The cleanup continues on every refresh as deletions make further
+  recordings visible, and ends by itself when nothing is left to do. The
+  archive activity sensor shows when it has finished.
+- `blink_live.cancel_usb_queues` stops a running cleanup.
+
+Recordings that only become visible after others were deleted are not treated
+as new recordings: a clip recorded more than 6 hours before the newest known
+recording of its Sync Module is added to the index without a
+`blink_live_clip_available` event and without automatic archiving. New
+recordings are downloaded in portions of at most 60 seconds per refresh, so a
+long queue does not hold up other actions such as switches.
+
 ### Full USB drives (fork addition)
 
 A full drive can no longer record, but its clips can still be listed, downloaded
@@ -366,6 +400,22 @@ sensor.
 | Blink Live archive queue | Recordings waiting: new recordings, USB backlog and USB deletions. | `new_recordings`, `usb_backlog`, `usb_deletions`, `operation` |
 | Blink Live archive progress | Percent of the current run that is finished; `100` when idle. | `active`, `total`, `done`, `failed`, `current_clip`, `current_clip_percent` |
 | Blink Live archive size | Size of all indexed archive files in GB. | `recordings`, `size_limit_gb` |
+| Blink Live archive activity | The newest activity message, for example `Archived Sonnenhof / Einfahrt 2026-11-21 16:57:21 (1.2 MB)`. | `operation`, `queued`, `usb_cleanup`, `entries` |
+
+**Archive activity:** `entries` holds the last 30 activity entries, newest first,
+each with `time` (UTC), `kind` and `message`. Kinds: `archived`, `usb_deleted`,
+`queued`, `finished`, `pruned`, `error`, `info`. The list is kept in memory only
+(empty after a restart) and is not written to the recorder database. Every entry
+is also fired as a `blink_live_activity` event and shown in the **logbook** as
+"Blink Live", so the history stays available there. Example markdown card:
+
+```yaml
+type: markdown
+content: >
+  {% for e in state_attr('sensor.blink_live_archive_activity', 'entries') or [] %}
+  {{ as_local(as_datetime(e.time)).strftime('%H:%M:%S') }} {{ e.message }}
+  {% endfor %}
+```
 
 Each **Blink Live System** device additionally has an **Archive queue** sensor
 with the same counts for that system only, for example to show one building on

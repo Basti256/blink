@@ -4,6 +4,8 @@ from homeassistant.const import Platform
 from homeassistant.helpers.device_registry import DeviceInfo
 
 DOMAIN = "blink_live"
+# Fork addition: one event per archive activity entry (shown in the logbook).
+EVENT_ACTIVITY = "blink_live_activity"
 PLATFORMS = [
     Platform.CAMERA,
     Platform.EVENT,

@@ -696,3 +696,51 @@ async def test_retention_can_change_without_reload(module, clip, memory, tmp_pat
     assert recordings.retention_max_bytes == int(1.5 * 1024**3)
     with pytest.raises(BlinkError):
         recordings.set_retention(-1, 0)
+
+
+async def test_revealed_older_clips_are_not_new(module, clip, memory, tmp_path):
+    """Fork addition: clips that only become visible after deletions are not new."""
+    client = DeletingClient(module, [clip])
+    recordings = Recordings(client, {}, memory.save, memory.notify, tmp_path, automatic=True)
+    await recordings.refresh()  # baseline, newest = clip
+    old = replace(clip, id="old", created_at="2026-10-01T12:00:00+00:00")
+    fresh = replace(clip, id="fresh", created_at="2026-10-19T13:00:00+00:00")
+    client.listed = [old, clip, fresh]
+    await recordings.refresh()
+    assert old.key in recordings.state["seen"]
+    assert old.key not in recordings.state["archive"]
+    assert fresh.key in recordings.state["archive"]
+    assert [kind for kind, _ in memory.events if kind == "clip_available"] == ["clip_available"]
+
+
+async def test_usb_cleanup_keeps_last_recorded_days_and_deletes_older(
+    module, clip, memory, tmp_path
+):
+    """Fork addition: archive the last recorded days, delete everything older."""
+    days = [replace(clip, id=f"d{n}", created_at=f"2026-10-{n:02d}T12:00:00+00:00")
+            for n in range(1, 20)]
+    client = DeletingClient(module, days[:-1])
+    activity = []
+    recordings = Recordings(
+        client, {}, memory.save, memory.notify, tmp_path, automatic=True,
+        delete_usb_after_archive=True, on_activity=lambda kind, text: activity.append(kind),
+    )
+    await recordings.refresh()  # baseline: nothing archived automatically
+    client.listed = days  # newest recording 2026-10-19
+    await recordings.refresh()
+    assert await recordings.start_usb_cleanup(3, delete_older=True)
+    for _ in range(5):
+        client.listed = [c for c in days if c.key not in client.deleted]
+        await recordings.refresh()
+    archived = {record["clip"]["id"] for record in recordings.state["archive"].values()}
+    assert archived == {"d17", "d18", "d19"}
+    assert set(client.deleted) == {c.key for c in days}  # older deleted, kept ones after archiving
+    assert recordings.state["cleanup"] == {}
+    assert {"queued", "archived", "usb_deleted", "finished"} <= set(activity)
+    assert recordings.activity[0]["kind"] == "finished"
+
+
+async def test_usb_cleanup_requires_archive(module, clip, memory, tmp_path):
+    recordings = Recordings(FakeClient(module, [clip]), {}, memory.save, memory.notify, tmp_path)
+    with pytest.raises(BlinkError):
+        await recordings.start_usb_cleanup(14, delete_older=True)
