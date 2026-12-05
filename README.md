@@ -96,6 +96,7 @@ event delivery have their own options sections and can be enabled independently.
 | Automatic downloads | Off | Archive newly discovered recordings when enabled. |
 | Archive directory | Empty | Text field requiring the full absolute filesystem path to the archive folder, as seen by the running HA process. For a folder inside your HA configuration directory, use that directory's actual absolute path: `/config/videos` if HA's configuration is at `/config`. The archive folder must already exist, be writable and persistent, and be included in `allowlist_external_dirs`. A separate persistent directory outside the configuration directory is also supported. |
 | Retention | 30 days | Keep local copies for this many days after saving; `0` retains indefinitely. |
+| Delete USB original after archiving | Off | After a USB clip is saved to the configured archive directory and verified, delete it from the Sync Module's USB drive. **Cannot be undone.** See below. |
 | Poll interval | 60 seconds | Refresh devices and discover completed recordings; minimum 30 seconds. |
 | Maximum live session | 60 seconds | Limit live sessions; maximum 300 seconds. |
 | Recording-derived motion reset delay | 60 seconds | Keep motion on after recording discovery; new clips extend the timer. Range 1–3600 seconds. |
@@ -144,6 +145,32 @@ never deletes USB or cloud originals.** Scheduled pruning runs while automatic
 archiving is enabled; disabling automatic downloads also stops scheduled pruning.
 Age is measured from local save time. Unrelated or replaced files are left alone;
 Blink's own cloud expiration policy still applies.
+
+### Deleting USB originals after archiving (fork addition)
+
+Blink never removes Local Storage clips from the USB drive by itself; they stay
+until they are deleted manually, so the drive eventually fills up. With
+**Delete USB original after archiving** enabled, Blink Live removes a USB clip
+from the drive right after it has been archived. The deletion only happens when
+all of the following are true:
+
+- the clip came from USB storage (cloud clips are never deleted),
+- it was downloaded into the configured archive directory (downloads to another
+  directory via `blink_live.download_clip` never delete the original),
+- the download completed, was recognized as MP4, was flushed to disk and the
+  archive index entry was written, and
+- the indexed archive file is re-verified immediately before deletion.
+
+The integration resolves the current USB manifest first (manifest IDs change)
+and then asks the Sync Module to delete that clip. If the clip is already gone,
+nothing happens. If the deletion fails, the archive copy is kept, the USB
+original stays on the drive, and a warning is logged; there is no automatic
+retry for that clip. Clips that existed before the option was enabled (the
+historical baseline) are not downloaded automatically and therefore never
+deleted.
+
+Archive retention is independent: set retention to `0` to keep the archive
+copies forever, because after deletion they are the only copy.
 
 ## Cameras, motion and doorbells
 

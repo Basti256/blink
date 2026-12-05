@@ -36,6 +36,7 @@ DEFAULT_OPTIONS = {
     "automatic_downloads": False,
     "archive_directory": "",
     "retention_days": 30,
+    "delete_usb_after_archive": False,
     "recording_source": "usb",
     "motion_timeout": 60,
     "rtsp_enabled": False,

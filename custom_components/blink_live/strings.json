@@ -42,7 +42,8 @@
           "stream_duration": "Maximum live session duration (seconds)",
           "automatic_downloads": "Automatically download newly discovered clips",
           "archive_directory": "Existing archive directory inside HA",
-          "retention_days": "Archive retention (days; 0 retains indefinitely)"
+          "retention_days": "Archive retention (days; 0 retains indefinitely)",
+          "delete_usb_after_archive": "Delete USB original after it is archived (cannot be undone)"
         }
       },
       "init": {
