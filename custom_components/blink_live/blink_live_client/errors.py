@@ -24,3 +24,11 @@ class VerificationRequired(BlinkError):
     def __init__(self, kind: str) -> None:
         self.kind = kind
         super().__init__(f"Blink {kind} verification code required")
+
+
+class ClipNotListed(BlinkError):
+    """Fork addition: a USB recording is not in the current manifest listing.
+
+    Blink lists only part of a full drive and the part can change between
+    listings, so the recording may still be on the drive; retry later.
+    """

@@ -744,3 +744,78 @@ async def test_usb_cleanup_requires_archive(module, clip, memory, tmp_path):
     recordings = Recordings(FakeClient(module, [clip]), {}, memory.save, memory.notify, tmp_path)
     with pytest.raises(BlinkError):
         await recordings.start_usb_cleanup(14, delete_older=True)
+
+
+async def test_renumbered_clip_stays_one_recording(module, clip, memory, tmp_path):
+    """Fork addition: Blink renumbers USB clips; camera and time identify them."""
+    client = DeletingClient(module, [clip])
+    recordings = Recordings(client, {}, memory.save, memory.notify, tmp_path, automatic=True)
+    await recordings.refresh()  # baseline
+    fresh = replace(clip, id="new1", created_at="2026-10-19T13:00:00+00:00")
+    client.listed = [clip, fresh]
+    await recordings.refresh()
+    assert fresh.key in recordings.state["archive"]
+    renumbered = replace(fresh, id="new2")  # same recording, other clip number
+    client.listed = [clip, renumbered]
+    await recordings.refresh()
+    assert renumbered.key not in recordings.state["seen"]
+    assert recordings.listed[module.id] == {clip.key, fresh.key}
+    assert len(recordings.state["archive"]) == 1
+
+
+async def test_duplicate_entries_are_merged_on_start(module, clip, memory, tmp_path):
+    other = replace(clip, id="other-number")
+    state = {
+        "seen": {clip.key: clip.to_dict(), other.key: other.to_dict()},
+        "pending": [other.key, clip.key],
+        "archive": {},
+    }
+    Recordings(FakeClient(module, []), state, memory.save, memory.notify, tmp_path)
+    assert len(state["seen"]) == 1
+    assert state["pending"] == list(state["seen"])
+
+
+async def test_unlisted_backlog_clip_is_retried_then_dropped(module, clip, memory, tmp_path):
+    from blink_live_client.errors import ClipNotListed
+    from blink_live_client.recordings import NOT_LISTED_LIMIT
+
+    client = DeletingClient(module, [clip])
+    recordings = Recordings(client, {}, memory.save, memory.notify, tmp_path, automatic=True)
+    await recordings.refresh()
+
+    async def not_listed(_clip):
+        raise ClipNotListed("not listed")
+        yield  # pragma: no cover
+
+    client.clip_chunks = not_listed
+    assert await recordings.queue_backlog(3650) == 1
+    client.listed = []  # Blink no longer lists it
+    for _ in range(NOT_LISTED_LIMIT - 1):
+        await recordings.refresh()
+    assert recordings.state["backlog"] == [clip.key]  # kept for a later listing
+    await recordings.refresh()
+    assert recordings.state["backlog"] == []
+
+
+async def test_usb_deletions_wait_for_archiving(module, clip, memory, tmp_path):
+    """Fork addition: older recordings are only deleted once listed recordings
+    that wait for archiving are saved."""
+    old = replace(clip, id="old", created_at="2026-10-01T12:00:00+00:00")
+    client = DeletingClient(module, [old, clip])
+    recordings = Recordings(client, {}, memory.save, memory.notify, tmp_path, automatic=True)
+    await recordings.refresh()
+
+    async def busy(_clip):
+        raise StorageBusy("busy")
+        yield  # pragma: no cover
+
+    client.clip_chunks = busy
+    recordings.state["backlog"] = [clip.key]
+    recordings.state["delete_queue"] = [old.key]
+    with pytest.raises(BlinkError):
+        await recordings.refresh()
+    assert client.deleted == []  # archiving first
+    client.clip_chunks = DeletingClient.clip_chunks.__get__(client)
+    await recordings.refresh()
+    assert clip.key in recordings.state["archive"]
+    assert old.key in client.deleted

@@ -14,7 +14,14 @@ import aiohttp
 
 from .auth import USER_AGENT, Auth, SaveTokens
 from .debug import payload_summary, request_operation
-from .errors import ApiError, AuthError, BlinkError, StorageBusy, VerificationRequired
+from .errors import (
+    ApiError,
+    AuthError,
+    BlinkError,
+    ClipNotListed,
+    StorageBusy,
+    VerificationRequired,
+)
 from .models import Clip, Device, Network, SyncModule
 
 MAX_JSON = 8 * 1024 * 1024
@@ -750,15 +757,17 @@ class BlinkClient:
             if module is None or not module.local_storage:
                 raise BlinkError("USB storage is unavailable")
             async with self.module_lock(module.id):
-                # Same as downloads: resolve the current manifest ID, never a stale one.
-                _LOGGER.debug("USB delete: refreshing manifest for %s clips", len(items))
-                current = {item.key: item for item in await self._clips(module)}
+                # Fork addition: list the manifest again before every single deletion.
+                # Blink renumbers clips when the drive content changes, so a number
+                # from an earlier listing could point at another recording.
                 for clip in items:
-                    if clip.key not in current:
-                        _LOGGER.debug("USB delete: clip=%s already absent", clip.key)
+                    _LOGGER.debug("USB delete: refreshing manifest for clip=%s", clip.key)
+                    current = {item.identity: item for item in await self._clips(module)}
+                    listed = current.get(clip.identity)
+                    if listed is None:
+                        _LOGGER.debug("USB delete: clip=%s not in current listing", clip.key)
                         results[clip.key] = False
                         continue
-                    listed = current[clip.key]
                     path = (
                         f"{self.storage_path(module)}/manifest/{remote_id(listed.manifest_id)}"
                         f"/clip/delete/{remote_id(listed.id)}"
@@ -788,10 +797,11 @@ class BlinkClient:
         async with self.module_lock(module.id):
             # Refresh the manifest so saved metadata never reuses an obsolete manifest ID.
             _LOGGER.debug("USB download: refreshing manifest for clip=%s", clip.key)
-            current = {item.key: item for item in await self._clips(module)}
-            if clip.key not in current:
-                raise BlinkError("Recording is no longer available on USB storage")
-            clip = current[clip.key]
+            # Fork addition: match by camera and recording time; clip numbers change.
+            current = {item.identity: item for item in await self._clips(module)}
+            if clip.identity not in current:
+                raise ClipNotListed("Recording is not in the current USB listing")
+            clip = current[clip.identity]
             path = f"{self.storage_path(module)}/manifest/{clip.manifest_id}/clip/request/{clip.id}"
             _LOGGER.debug("USB download: requesting hub upload for clip=%s", clip.key)
             command = await self._storage_request("POST", path, {})

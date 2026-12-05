@@ -64,6 +64,16 @@ class Clip:
             identity = f"{self.source}:{identity}"
         return hashlib.sha256(identity.encode()).hexdigest()[:32]
 
+    @property
+    def identity(self) -> tuple:
+        """Fork addition: what identifies a USB recording across manifest listings.
+
+        Blink's clip numbers are not stable between USB manifest listings (they
+        change when the drive content changes), the camera and the recording
+        time are.
+        """
+        return (self.source, self.network_id, self.module_id, self.camera_key, self.created_at)
+
     def event_data(self) -> dict:
         return {
             "account_id": self.account_id,

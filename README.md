@@ -114,6 +114,9 @@ HA's official Blink integration with separate credentials, devices and entities.
 - Blink reports **no USB drive capacity, free space or clip sizes**, and lists only
   part of a full drive (about 1000 recordings have been observed). A fill level in
   GB or percent is therefore not available; there is a "drive full" sensor instead.
+  Blink also renumbers USB clips when the drive content changes; this fork
+  identifies recordings by camera and recording time and lists the drive again
+  before every single deletion.
 
 Blink's APIs are private and may change.
 
@@ -711,6 +714,11 @@ data:
   *Archive recordings* off are skipped and keep their recordings on the drive.
 - With `delete_older: true`, all older recordings are deleted from the drive
   **without archiving**. This cannot be undone.
+- **Saving comes first:** each recording in the period is downloaded, verified
+  and only then deleted from the drive (with *Delete USB original after it is
+  archived*), one at a time. Older recordings are only deleted while no listed
+  recording is waiting to be archived. Before every single deletion the drive is
+  listed again and the recording is found by camera and recording time.
 - Blink lists only part of a full drive (about 1000 recordings have been
   observed). The cleanup continues on every refresh as deletions make further
   recordings visible, and ends by itself when nothing is left to do. The
@@ -869,6 +877,7 @@ stores it as `cgc-cache` and `cgc_*`).
 | Gallery shows the day but no recordings, or broken thumbnails | Update the integration (path-based media IDs and `.mp4` URLs), then reload the page or clear the card's browser cache. |
 | USB drive full, no new recordings | Run `blink_live.usb_cleanup` or `blink_live.delete_usb_clips`, then turn on *Delete USB original after it is archived*. A drive with a few hundred MB left can already report full. |
 | Old recordings appeared after deleting from USB | Blink lists only part of a full drive; deleting makes further recordings visible. They are added to the index without being treated as new. |
+| "Recording is not in the current USB listing" | Blink lists only part of a full drive, and which part can change. The recording stays queued and is tried again on later refreshes; after 20 listings without it, it is taken as gone ("No longer on the USB drive" in the activity log). |
 | `Blink HTTP 409` in the log | The Sync Module is busy or unplugged; the queue continues on a later refresh. |
 | Archived files disappeared from the gallery | They were removed by the archive limits, or deleted on disk. With USB originals deleted, they are gone for good. Check the activity log (`pruned` entries). |
 | Nothing seems to happen | Look at **Blink Live archive activity**; its `operation` and the last entries show what runs and why something failed. |
