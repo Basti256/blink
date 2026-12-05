@@ -28,8 +28,10 @@ from .blink_live_client.rtsp import RtspServer
 from .const import (
     DEFAULT_OPTIONS,
     DOMAIN,
+    RETENTION_OPTIONS,
     archive_signal,
     doorbell_press_signal,
+    effective_retention,
     motion_signal,
     push_signal,
     stream_signal,
@@ -131,6 +133,15 @@ class BlinkLiveCoordinator(DataUpdateCoordinator):
             self._startup_reconciling = False
 
     @callback
+    def apply_retention(self, options) -> None:
+        """Fork addition: retention changes take effect without a reload."""
+        changes = {key: options[key] for key in RETENTION_OPTIONS if key in options}
+        self.options = {**self.options, **changes}
+        if self.recordings is not None:
+            self.recordings.set_retention(*effective_retention(self.options))
+        self._archive_progress()
+
+    @callback
     def _archive_progress(self):
         async_dispatcher_send(self.hass, archive_signal(self.entry.entry_id))
 
@@ -219,10 +230,10 @@ class BlinkLiveCoordinator(DataUpdateCoordinator):
             self._notify,
             Path(directory) if directory else None,
             self.options["automatic_downloads"],
-            self.options["retention_days"],
+            effective_retention(self.options)[0],
             self.options["recording_source"],
             self.options["delete_usb_after_archive"],
-            self.options["retention_max_gb"],
+            effective_retention(self.options)[1],
             self._archive_progress,
             self.options["archive_layout"],
             dt_util.get_time_zone(self.hass.config.time_zone) or dt_util.UTC,

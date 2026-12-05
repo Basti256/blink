@@ -119,5 +119,18 @@
       "title": "Blink live events need attention",
       "description": "The live event receiver reports {status}. Check outbound internet access, including TCP 5228. If authorization failed, complete the Blink sign-in prompt. Camera streaming and recording discovery continue. You can disable Live events in the integration options to restore recording-derived motion."
     }
+  },
+  "entity": {
+    "select": {
+      "archive_retention": {
+        "name": "Archive retention",
+        "state": {
+          "off": "Keep everything",
+          "days": "By age (days)",
+          "size": "By folder size (GB)",
+          "days_and_size": "By age and folder size"
+        }
+      }
+    }
   }
 }
