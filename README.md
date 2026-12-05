@@ -246,6 +246,12 @@ for example `blink-live-CLIP_ID.mp4` next to the `structured` folders.
 - If the archive directory is inside HA's local media folder (for example
   `/media`), the same files also appear under **Local media**. That view only
   shows files; playback, verification and indexing belong to Blink Live recordings.
+- Media IDs contain the archive path, for example
+  `media-source://blink_live/ENTRY_ID/file/Sonnenhof/Aussen/2026-11-27/2026-11-27_14-32-05_Aussen.mp4`
+  (folders: `.../ENTRY_ID/dir/Sonnenhof/Aussen`). Gallery cards that read the
+  date and time from the media path can use them directly. With the
+  `structured` layout, point such a card at one camera folder and use the
+  format `YYYY-MM-DD/YYYY-MM-DD_HH-mm-ss`. Older IDs (`ENTRY_ID/CLIP_ID`) still play.
 
 ### Deleting archive files yourself (fork addition)
 

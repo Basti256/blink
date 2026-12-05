@@ -23,8 +23,12 @@ from .blink_live_client import BlinkError
 from .blink_live_client.recordings import archive_file
 from .const import DOMAIN
 
-# Folder identifiers: "<entry_id>/dir/<relative path>"; files stay "<entry_id>/<clip id>".
+# Folder identifiers: "<entry_id>/dir/<relative path>".
+# File identifiers: "<entry_id>/file/<relative path>", so the archive path (and
+# with it the recording date and time) is visible to cards that parse media
+# IDs. The older "<entry_id>/<clip id>" form is still resolved.
 DIR_MARKER = "dir"
+FILE_MARKER = "file"
 _NEWEST_FIRST = re.compile(r"^\d{4}-\d{2}-\d{2}")
 
 
@@ -124,7 +128,7 @@ class BlinkArchiveSource(MediaSource):
         children += [
             BrowseMediaSource(
                 domain=DOMAIN,
-                identifier=f"{entry_id}/{keys[name]}",
+                identifier=f"{entry_id}/{FILE_MARKER}/{'/'.join((*folder, name))}",
                 media_class=MediaClass.VIDEO,
                 media_content_type="video/mp4",
                 title=name,
@@ -166,13 +170,27 @@ class BlinkArchiveSource(MediaSource):
 
     async def async_resolve_media(self, item: MediaSourceItem):
         try:
-            entry_id, key = item.identifier.split("/")
+            entry_id, key = await self._clip_key(item.identifier or "")
             coordinator = self.hass.data[DOMAIN][entry_id]
             record = coordinator.recordings.state["archive"][key]
             path = await self.hass.async_add_executor_job(archive_file, record)
         except (KeyError, ValueError, OSError, BlinkError):
             raise Unresolvable("Blink recording is no longer available") from None
         return PlayMedia(f"/api/blink_live/archive/{entry_id}/{key}", "video/mp4", path=path)
+
+    async def _clip_key(self, identifier: str) -> tuple[str, str]:
+        """(entry id, clip key) for a file identifier, path based or legacy."""
+        parts = identifier.split("/")
+        if len(parts) == 2:
+            return parts[0], parts[1]
+        if len(parts) < 3 or parts[1] != FILE_MARKER:
+            raise ValueError(identifier)
+        entry_id, relative = parts[0], tuple(parts[2:])
+        if any(part in ("", ".", "..") for part in relative):
+            raise ValueError(identifier)
+        coordinator = self.hass.data[DOMAIN][entry_id]
+        files = await self.hass.async_add_executor_job(_visible_tree, coordinator)
+        return entry_id, files[relative]
 
 
 class BlinkArchiveView(HomeAssistantView):
