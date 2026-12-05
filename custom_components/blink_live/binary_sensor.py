@@ -4,14 +4,23 @@ from homeassistant.components.binary_sensor import BinarySensorDeviceClass, Bina
 from homeassistant.core import callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import EntityCategory
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import account_device_info, motion_signal, push_signal, stream_signal
+from .blink_live_client.client import USB_FULL_STATUSES
+from .const import (
+    account_device_info,
+    motion_signal,
+    network_device_info,
+    push_signal,
+    stream_signal,
+)
 from .entity import BlinkLiveEntity
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
     coordinator = entry.runtime_data
     known = set()
+    known_networks = set()
     if coordinator.options["live_events"]:
         async_add_entities([BlinkPushConnection(coordinator)])
 
@@ -23,6 +32,10 @@ async def async_setup_entry(hass, entry, async_add_entities):
                 known.add(key)
                 entities.append(BlinkMotionSensor(coordinator, device))
                 entities.append(BlinkLiveStreamActive(coordinator, device))
+        for network_id, network in coordinator.client.networks.items():
+            if network_id not in known_networks:
+                known_networks.add(network_id)
+                entities.append(BlinkUsbDriveFull(coordinator, network))
         async_add_entities(entities)
 
     add_devices()
@@ -130,3 +143,44 @@ class BlinkPushConnection(BinarySensorEntity):
                 self.async_write_ha_state,
             )
         )
+
+
+class BlinkUsbDriveFull(CoordinatorEntity, BinarySensorEntity):
+    """Fork addition: on when the USB drive of a Blink system is full.
+
+    Blink reports only a storage status per Sync Module, no capacity, free
+    space or clip sizes. A full drive stops recording until space is freed.
+    """
+
+    _attr_has_entity_name = True
+    _attr_name = "USB drive full"
+    _attr_icon = "mdi:usb-flash-drive"
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    def __init__(self, coordinator, network):
+        super().__init__(coordinator)
+        self.network_id = network.id
+        self._attr_unique_id = (
+            f"{coordinator.client.account_id}_network_{network.id}_usb_drive_full"
+        )
+        self._attr_device_info = network_device_info(coordinator.client.account_id, network)
+
+    @property
+    def modules(self):
+        return [
+            module
+            for module in self.coordinator.client.modules.values()
+            if module.network_id == self.network_id and module.local_storage_status
+        ]
+
+    @property
+    def available(self):
+        return super().available and bool(self.modules)
+
+    @property
+    def is_on(self):
+        return any(module.local_storage_status in USB_FULL_STATUSES for module in self.modules)
+
+    @property
+    def extra_state_attributes(self):
+        return {"storage_status": ", ".join(m.local_storage_status for m in self.modules)}

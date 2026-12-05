@@ -195,26 +195,18 @@ without reloading the integration. Changes are used on the next refresh.
   The setting is stored with the archive index and also works while the camera
   is offline.
 
-### USB drive usage (fork addition)
+### USB drive status (fork addition)
 
-Blink reports the size of every clip on the USB drive, but **not the capacity of
-the drive or its free space**. Each **Blink Live System** device therefore has:
+Each **Blink Live System** device has a **USB drive full** binary sensor
+(problem class). It is on when a Sync Module of that system reports the USB
+storage status `full` or `memory_full`; the `storage_status` attribute shows the
+reported value. Use it for a notification: a full drive stops recording until
+space is freed, for example with *Delete USB original after archiving*.
 
-| Entity | Purpose |
-| --- | --- |
-| USB recordings (sensor, GB) | Sum of the clip sizes in the latest USB listing. Attributes: `recordings`, `used_gb`, `drive_size_gb`, `free_gb`, `storage_status`. |
-| USB drive size (number, GB) | Enter the size of the USB drive once, for example `32`. `0` means unknown. |
-| USB fill level (sensor, %) | USB recordings divided by USB drive size. Unavailable until a drive size is entered. |
-
-The values are estimates: file system overhead is not included, so the drive is
-a little fuller than shown. A drive with a few hundred MB left can already report
-`memory_full` (see [Full USB drives](#full-usb-drives-fork-addition)); the
-`storage_status` attribute shows that value. The sensors are updated after every
-USB listing.
-
-Debug logging lists the storage-related fields Blink sends for each Sync Module
-once per start (`Blink Live sync module storage fields: ...`). If your system
-reports a capacity there, please open an issue with that log line.
+Blink does **not** report the capacity, the free space or the size of the clips
+on a USB drive (the clip listing reports a size of `0`), and the listing has been
+observed to stop at 1000 clips on a full 32 GB drive. A fill level in GB or
+percent is therefore not available.
 
 ### Deleting USB originals after archiving (fork addition)
 
@@ -294,6 +286,9 @@ for example `blink-live-CLIP_ID.mp4` next to the `structured` folders.
 - If the archive directory is inside HA's local media folder (for example
   `/media`), the same files also appear under **Local media**. That view only
   shows files; playback, verification and indexing belong to Blink Live recordings.
+- Playback URLs end in `.mp4` (`/api/blink_live/archive/ENTRY_ID/CLIP_KEY.mp4`),
+  so players and gallery cards recognise the file as a video, for example to
+  create thumbnails from its first frame.
 - Media IDs contain the archive path, for example
   `media-source://blink_live/ENTRY_ID/file/Sonnenhof/Aussen/2026-11-27/2026-11-27_14-32-05_Aussen.mp4`
   (folders: `.../ENTRY_ID/dir/Sonnenhof/Aussen`). Gallery cards that read the

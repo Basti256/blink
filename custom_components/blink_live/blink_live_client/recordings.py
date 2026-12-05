@@ -128,8 +128,8 @@ class Recordings:
         self.state.setdefault("delete_queue", [])
         # Fork addition: camera keys whose recordings are not archived.
         self.state.setdefault("excluded_cameras", [])
-        # Fork addition: USB stick size per Blink system, entered by the user (GB).
-        self.state.setdefault("usb_capacity_gb", {})
+        # Removed fork experiment (Blink reports no USB sizes); drop stored values.
+        self.state.pop("usb_capacity_gb", None)
         self._lock = asyncio.Lock()
         self.operation = "Recording refresh"
         # Keys of the clips seen in the latest USB listing, per Sync Module.
@@ -162,34 +162,6 @@ class Recordings:
                 if self.state["seen"].get(key, {}).get("network_id") == network_id
             )
         return counts
-
-    def usb_usage(self, network_id: int) -> dict | None:
-        """Recordings on the USB drive(s) of one Blink system, from the latest listing.
-
-        Blink reports no capacity or free space, only the size of each clip.
-        The used space is the sum of those sizes, so it is slightly lower than
-        what the file system uses. None until the drive has been listed.
-        """
-        modules = [
-            module.id
-            for module in self.client.modules.values()
-            if module.network_id == network_id and module.id in self.listed
-        ]
-        if not modules:
-            return None
-        keys = set().union(*(self.listed[module_id] for module_id in modules))
-        used = sum(int(self.state["seen"].get(key, {}).get("size") or 0) for key in keys)
-        return {"clips": len(keys), "bytes": used}
-
-    def usb_capacity_gb(self, network_id: int) -> float:
-        return float(self.state["usb_capacity_gb"].get(str(network_id), 0))
-
-    async def set_usb_capacity_gb(self, network_id: int, value: float) -> None:
-        if value < 0:
-            raise BlinkError("USB drive size cannot be negative")
-        self.state["usb_capacity_gb"][str(network_id)] = value
-        await self.save(self.state)
-        self._report()
 
     @property
     def archive_bytes(self) -> int:
