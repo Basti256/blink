@@ -707,6 +707,38 @@ class BlinkClient:
         except (aiohttp.ClientError, TimeoutError):
             raise BlinkError("Blink media transfer failed") from None
 
+    async def delete_usb_clip(self, clip: Clip) -> bool:
+        """Delete one recording from Sync Module USB storage.
+
+        Returns False when the clip is already gone from the current manifest.
+        Only call this after a verified local copy exists; Blink cannot restore it.
+        """
+        if clip.account_id != self.account_id:
+            raise BlinkError("Recording belongs to another account")
+        if clip.source != "usb":
+            raise BlinkError("Only USB recordings can be deleted from storage")
+        module = self.modules.get(clip.module_id)
+        if module is None or not module.local_storage:
+            raise BlinkError("USB storage is unavailable")
+        async with self.module_lock(module.id):
+            # Same as downloads: resolve the current manifest ID, never a stale one.
+            _LOGGER.debug("USB delete: refreshing manifest for clip=%s", clip.key)
+            current = {item.key: item for item in await self._clips(module)}
+            if clip.key not in current:
+                _LOGGER.debug("USB delete: clip=%s already absent from USB storage", clip.key)
+                return False
+            clip = current[clip.key]
+            path = (
+                f"{self.storage_path(module)}/manifest/{remote_id(clip.manifest_id)}"
+                f"/clip/delete/{remote_id(clip.id)}"
+            )
+            _LOGGER.debug("USB delete: requesting removal of clip=%s", clip.key)
+            result = await self._storage_request("POST", path, {})
+            command_id = result.get("id", result.get("command_id"))
+            if command_id is not None:
+                await self.wait_command(module.network_id, int(remote_id(command_id)))
+            return True
+
     async def clip_chunks(self, clip: Clip):
         if clip.account_id != self.account_id:
             raise BlinkError("Recording belongs to another account")

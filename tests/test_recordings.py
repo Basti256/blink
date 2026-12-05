@@ -306,3 +306,81 @@ async def test_archive_index_write_failure_leaves_retryable_download(
     recordings.save = memory.save
     assert (await recordings.download(clip.key)).exists()
     assert memory.events[0][0] == "clip_saved"
+
+
+class DeletingClient(FakeClient):
+    def __init__(self, module, clips, fail_delete=False):
+        super().__init__(module, clips)
+        self.deleted = []
+        self.fail_delete = fail_delete
+
+    async def delete_usb_clip(self, clip):
+        if self.fail_delete:
+            raise ApiError(500)
+        self.deleted.append(clip.key)
+        return True
+
+
+async def _archive_new_clip(client, clip, memory, tmp_path, **options):
+    recordings = Recordings(
+        client, {}, memory.save, memory.notify, tmp_path, automatic=True, **options
+    )
+    client.listed = []
+    await recordings.refresh()  # first listing only establishes the baseline
+    client.listed = [clip]
+    await recordings.refresh()
+    return recordings
+
+
+async def test_usb_original_deleted_only_after_verified_archive(module, clip, memory, tmp_path):
+    client = DeletingClient(module, [clip])
+    recordings = await _archive_new_clip(
+        client, clip, memory, tmp_path, delete_usb_after_archive=True
+    )
+    assert clip.key in recordings.state["archive"]
+    assert archive_file(recordings.state["archive"][clip.key]).exists()
+    assert client.deleted == [clip.key]
+
+
+async def test_usb_original_kept_when_option_disabled(module, clip, memory, tmp_path):
+    client = DeletingClient(module, [clip])
+    recordings = await _archive_new_clip(client, clip, memory, tmp_path)
+    assert clip.key in recordings.state["archive"]
+    assert client.deleted == []
+
+
+async def test_usb_original_kept_when_download_fails(module, clip, memory, tmp_path):
+    client = DeletingClient(module, [clip])
+    client.fail = True
+    with pytest.raises(BlinkError):
+        await _archive_new_clip(client, clip, memory, tmp_path, delete_usb_after_archive=True)
+    assert client.deleted == []
+
+
+async def test_usb_original_kept_for_downloads_outside_archive(
+    module, clip, memory, tmp_path
+):
+    client = DeletingClient(module, [clip])
+    archive = tmp_path / "archive"
+    other = tmp_path / "other"
+    archive.mkdir()
+    other.mkdir()
+    recordings = Recordings(
+        client, {}, memory.save, memory.notify, archive, delete_usb_after_archive=True
+    )
+    await recordings.refresh()
+    await recordings.download(clip.key, other)
+    assert client.deleted == []
+
+
+async def test_failed_usb_delete_keeps_archive_and_does_not_raise(
+    module, clip, memory, tmp_path, caplog
+):
+    client = DeletingClient(module, [clip], fail_delete=True)
+    with caplog.at_level(logging.WARNING):
+        recordings = await _archive_new_clip(
+            client, clip, memory, tmp_path, delete_usb_after_archive=True
+        )
+    assert clip.key in recordings.state["archive"]
+    assert recordings.state["pending"] == []
+    assert "kept USB original" in caplog.text

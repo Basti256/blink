@@ -172,6 +172,9 @@ class BlinkLiveOptionsFlow(config_entries.OptionsFlow):
                     vol.Required("retention_days", default=options["retention_days"]): vol.All(
                         vol.Coerce(int), vol.Range(min=0, max=36500)
                     ),
+                    vol.Required(
+                        "delete_usb_after_archive", default=options["delete_usb_after_archive"]
+                    ): bool,
                 }
             ),
         )

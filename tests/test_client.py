@@ -358,3 +358,45 @@ async def test_usb_download_rejects_removed_clip(module, clip):
         client._clips = AsyncMock(return_value=[])
         with pytest.raises(BlinkError, match="no longer available"):
             await anext(client.clip_chunks(clip))
+
+
+async def test_usb_delete_uses_current_manifest_and_waits_for_command(module, clip):
+    async with aiohttp.ClientSession() as session:
+        client = BlinkClient(session, state())
+        client.modules = {module.id: module}
+        latest = replace(clip, manifest_id="999")
+        client._clips = AsyncMock(return_value=[latest])
+        client.wait_command = AsyncMock()
+        paths = []
+
+        async def request(method, path, body):
+            paths.append((method, path))
+            return {"id": 321}
+
+        client.request = request
+        assert await client.delete_usb_clip(clip) is True
+        assert paths == [
+            ("POST", "/api/v1/accounts/1/networks/2/sync_modules/4/local_storage"
+             "/manifest/999/clip/delete/5")
+        ]
+        client.wait_command.assert_awaited_once_with(2, 321)
+
+
+async def test_usb_delete_skips_clip_already_removed(module, clip):
+    async with aiohttp.ClientSession() as session:
+        client = BlinkClient(session, state())
+        client.modules = {module.id: module}
+        client._clips = AsyncMock(return_value=[])
+        client.request = AsyncMock()
+        assert await client.delete_usb_clip(clip) is False
+        client.request.assert_not_awaited()
+
+
+async def test_usb_delete_rejects_cloud_and_foreign_clips(module, clip):
+    async with aiohttp.ClientSession() as session:
+        client = BlinkClient(session, state())
+        client.modules = {module.id: module}
+        with pytest.raises(BlinkError, match="Only USB"):
+            await client.delete_usb_clip(replace(clip, source="cloud"))
+        with pytest.raises(BlinkError, match="another account"):
+            await client.delete_usb_clip(replace(clip, account_id=99))
