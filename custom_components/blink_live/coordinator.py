@@ -216,6 +216,7 @@ class BlinkLiveCoordinator(DataUpdateCoordinator):
             self.options["automatic_downloads"],
             self.options["retention_days"],
             self.options["recording_source"],
+            self.options["delete_usb_after_archive"],
         )
         _LOGGER.debug(
             "Blink Live archive state loaded: known=%s archived=%s pending=%s",

@@ -70,6 +70,7 @@ class Recordings:
         automatic: bool = False,
         retention_days: int = 30,
         recording_source: str = "usb",
+        delete_usb_after_archive: bool = False,
     ) -> None:
         self.client = client
         self.state = state
@@ -81,6 +82,7 @@ class Recordings:
         if recording_source not in ("usb", "cloud", "all"):
             raise BlinkError("Unknown recording source")
         self.recording_source = recording_source
+        self.delete_usb_after_archive = delete_usb_after_archive
         self.state.setdefault("baselined", [])
         self.state.setdefault("seen", {})
         self.state.setdefault("pending", [])
@@ -230,6 +232,8 @@ class Recordings:
                 _LOGGER.debug("Download skipped: clip=%s already archived and verified", key)
                 await self._clear_pending(key)
                 return existing
+        # Decide before resolving: only the configured archive counts as a safe copy.
+        into_archive = self.directory is not None and directory == self.directory
         self.operation = "Archive directory access"
         directory = await asyncio.to_thread(directory.resolve, True)
         filename = f"blink-live-{key}.mp4"
@@ -267,6 +271,12 @@ class Recordings:
             except asyncio.CancelledError:
                 await task
                 raise
+            if (
+                self.delete_usb_after_archive
+                and clip.source == "usb"
+                and into_archive
+            ):
+                await self._delete_usb_original(clip, path)
             return path
         except asyncio.CancelledError:
             _LOGGER.debug("Download task cancelled: clip=%s bytes=%s", key, total)
@@ -307,6 +317,30 @@ class Recordings:
             clip.key, signature[2], clip.key,
         )
         await self.notify("clip_saved", {**clip.event_data(), "path": str(path)})
+
+    async def _delete_usb_original(self, clip: Clip, path: Path) -> None:
+        """Remove the USB original only after the archive copy is committed and verified."""
+        self.operation = "USB original deletion"
+        try:
+            record = self.state["archive"].get(clip.key)
+            if record is None:
+                raise BlinkError("Archive index entry missing")
+            # Re-verify the exact indexed file (regular file, same inode/size/mtime).
+            archived = await asyncio.to_thread(archive_file, record)
+            if archived != path:
+                raise BlinkError("Archive path changed")
+            deleted = await self.client.delete_usb_clip(clip)
+        except (BlinkError, OSError) as error:
+            # The archive copy is safe; the USB original stays and only costs space.
+            _LOGGER.warning(
+                "Blink Live kept USB original after archiving: clip=%s error=%s",
+                clip.key, recording_error(error),
+            )
+            return
+        _LOGGER.info(
+            "Blink Live deleted USB original after archiving: clip=%s deleted=%s",
+            clip.key, deleted,
+        )
 
     async def _clear_pending(self, key: str) -> None:
         previous = list(self.state["pending"])
