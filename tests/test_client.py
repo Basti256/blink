@@ -420,15 +420,18 @@ async def test_full_usb_drive_stays_readable(status, readable):
         assert client.modules[4].local_storage_status == status
 
 
-async def test_usb_batch_delete_lists_manifest_once(module, clip):
+async def test_usb_batch_delete_lists_manifest_before_each_clip(module, clip):
+    """Fork addition: Blink renumbers clips, so every deletion uses a fresh listing
+    and finds the recording by camera and recording time."""
     async with aiohttp.ClientSession() as session:
         client = BlinkClient(session, state())
         client.modules = {module.id: module}
-        second = replace(clip, id="8")
-        client._clips = AsyncMock(return_value=[clip, second])
+        second = replace(clip, id="8", created_at="2026-10-19T12:05:00+00:00")
+        renumbered = replace(second, id="7")  # number changed after the first deletion
+        client._clips = AsyncMock(side_effect=[[clip, second], [renumbered]])
         client.wait_command = AsyncMock()
         client.request = AsyncMock(return_value={})
         results = await client.delete_usb_clips([clip, second])
         assert results == {clip.key: True, second.key: True}
-        client._clips.assert_awaited_once()
-        assert client.request.await_count == 2
+        assert client._clips.await_count == 2
+        assert client.request.await_args_list[1].args[1].endswith("/clip/delete/7")

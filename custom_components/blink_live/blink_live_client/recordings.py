@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 
 from .client import BlinkClient
-from .errors import ApiError, BlinkError, StorageBusy
+from .errors import ApiError, BlinkError, ClipNotListed, StorageBusy
 from .models import Clip
 
 SaveState = Callable[[dict], Awaitable[None]]
@@ -31,6 +31,10 @@ _LOGGER = logging.getLogger(__name__)
 # refresh, so new recordings and normal polling are never held up for long.
 QUEUE_TIME_BUDGET = 60
 DELETE_BATCH = 20
+# A recording that is missing from the USB listing this many times in a row is
+# taken as gone and leaves the queues (fork addition; Blink lists only part of a
+# full drive, and which part can change between listings).
+NOT_LISTED_LIMIT = 20
 # A clip not seen before is new unless it was recorded this much earlier than the
 # newest known recording of its Sync Module (fork addition).
 REVEALED_SLACK_HOURS = 6
@@ -147,6 +151,10 @@ class Recordings:
         self.state.setdefault("excluded_cameras", [])
         # Removed fork experiment (Blink reports no USB sizes); drop stored values.
         self.state.pop("usb_capacity_gb", None)
+        self.state.setdefault("not_listed", {})
+        # Fork addition: one entry per recording, keyed by camera and recording time.
+        self._identities: dict[tuple, str] = {}
+        self._merge_duplicates()
         self._lock = asyncio.Lock()
         self.operation = "Recording refresh"
         # Keys of the clips seen in the latest USB listing, per Sync Module.
@@ -250,8 +258,13 @@ class Recordings:
                         busy_modules.add(module.id)
                     continue
                 new = []
+                # Fork addition: the same recording can come back with another clip
+                # number; keep using the key it was first indexed under.
+                clips = [self._canonical(clip) for clip in clips]
                 if module is not None:
                     self.listed[module.id] = {clip.key for clip in clips}
+                    for clip in clips:
+                        self.state["not_listed"].pop(clip.key, None)
                 baseline = identity not in self.state["baselined"]
                 newest = self.state["newest"].get(str(identity))
                 revealed = 0
@@ -274,6 +287,7 @@ class Recordings:
                                 self.state["pending"].append(clip.key)
                                 self._track_added(1)
                     self.state["seen"][clip.key] = clip.to_dict()
+                    self._identities.setdefault(clip.identity, clip.key)
                     if newest is None or clip.created_at > newest:
                         newest = clip.created_at
                 if newest is not None:
@@ -317,6 +331,11 @@ class Recordings:
                     self.operation = f"{clip.source.upper()} recording download"
                     try:
                         await self._download(key, self.directory)
+                    except ClipNotListed:
+                        if self._not_listed_again(key, clip):
+                            self.state["pending"].remove(key)
+                            self._track_finished(False)
+                        continue
                     except (BlinkError, OSError) as error:
                         _LOGGER.debug(
                             "Download failed: clip=%s step=%s error=%s; remains queued",
@@ -341,7 +360,7 @@ class Recordings:
                 await self._process_backlog(failures, busy_modules)
                 self.operation = "Archive retention"
                 await self._prune()
-            if self.state["delete_queue"]:
+            if self.state["delete_queue"] and not self._archiving_waits():
                 await self._process_delete_queue(failures, busy_modules)
             self._track_reset_if_idle()
             self._report()
@@ -540,6 +559,69 @@ class Recordings:
             f"{device.name if device else clip.camera_key} "
             f"{local.strftime('%Y-%m-%d %H:%M:%S')}"
         )
+
+    def _canonical(self, clip: Clip) -> Clip:
+        """The listed recording as first indexed (same key and clip record).
+
+        The stored clip number may be outdated; downloads and deletions look the
+        recording up by camera and recording time in a fresh listing anyway.
+        """
+        key = self._identities.get(clip.identity)
+        if key is None or key == clip.key or key not in self.state["seen"]:
+            return clip
+        return Clip(**self.state["seen"][key])
+
+    def _merge_duplicates(self) -> None:
+        """Fork addition: merge index entries of the same recording that were stored
+        under different clip numbers. Archived entries win."""
+        order = sorted(
+            self.state["seen"],
+            key=lambda key: (key not in self.state["archive"],
+                             self.state["seen"][key].get("discovered_at") or ""),
+        )
+        duplicates = {}
+        for key in order:
+            clip = self._clip(key)
+            if clip is None:
+                continue
+            first = self._identities.setdefault(clip.identity, key)
+            if first != key:
+                duplicates[key] = first
+        if not duplicates:
+            return
+        for key in duplicates:
+            self.state["seen"].pop(key, None)
+            self.state["not_listed"].pop(key, None)
+        for queue in ("pending", "backlog", "delete_queue"):
+            merged = []
+            for key in self.state[queue]:
+                key = duplicates.get(key, key)
+                if key not in merged and key in self.state["seen"]:
+                    merged.append(key)
+            self.state[queue] = merged
+        _LOGGER.info("Blink Live merged %s duplicate recording entries", len(duplicates))
+
+    def _archiving_waits(self) -> bool:
+        """Fork addition: saving comes first. USB deletions wait while recordings
+        that Blink currently lists are still queued for archiving; only then are
+        older recordings deleted (which also makes further recordings visible)."""
+        if not (self.automatic and self.directory):
+            return False
+        return any(
+            key not in self.state["not_listed"]
+            for key in (*self.state["pending"], *self.state["backlog"])
+        )
+
+    def _not_listed_again(self, key: str, clip: Clip) -> bool:
+        """Count a miss; True when the recording is taken as gone from the drive."""
+        misses = self.state["not_listed"].get(key, 0) + 1
+        self.state["not_listed"][key] = misses
+        _LOGGER.debug("Recording not in USB listing: clip=%s misses=%s", key, misses)
+        if misses < NOT_LISTED_LIMIT:
+            return False
+        self.state["not_listed"].pop(key, None)
+        self._log("info", f"No longer on the USB drive: {self._label(clip)}")
+        return True
 
     def _clip(self, key: str) -> Clip | None:
         value = self.state["seen"].get(key)
@@ -756,6 +838,17 @@ class Recordings:
             self.operation = "USB backlog download"
             try:
                 await self._download(key, self.directory)
+            except ClipNotListed:
+                # Not in this listing: try the others first, this one again later.
+                self.state["backlog"].pop(0)
+                if self._not_listed_again(key, clip):
+                    self._track_finished(False)
+                else:
+                    self.state["backlog"].append(key)
+                await self.save(self.state)
+                if all(k in self.state["not_listed"] for k in self.state["backlog"]):
+                    return  # Only unlisted ones left: wait for the next listing.
+                continue
             except (BlinkError, OSError) as error:
                 if storage_busy(error) or isinstance(error, TimeoutError):
                     busy_modules.add(clip.module_id)
