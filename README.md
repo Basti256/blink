@@ -1,24 +1,76 @@
 # Home Assistant Blink Camera Live Video Integration
 
-> **This is a fork with additional features.** It is based on
-> [madmachinations/blink](https://github.com/madmachinations/blink) (Blink Live) and
-> adds the fix from upstream PR
-> [#8](https://github.com/madmachinations/blink/pull/8) (UUID `Client-Id` header)
-> plus USB storage management: deleting USB originals after archiving, archiving
-> the existing USB backlog, background USB deletion, full USB drives, an archive
-> size limit, readable archive folder layouts, browsing that mirrors the archive
-> folders, automatic index cleanup for deleted files and archive progress sensors.
-> Sections marked **(fork addition)**
-> describe these features. Prefer the upstream repository once the features you
-> need are available there.
+> [!IMPORTANT]
+> **This repository is a fork.** Blink Live was created by
+> [madmachinations](https://github.com/madmachinations) and is developed in
+> **[madmachinations/blink](https://github.com/madmachinations/blink)**. All credit
+> for the integration itself — live video, sign-in, cameras, motion, events, RTSP,
+> HomeKit and the recording archive — belongs to the upstream authors and
+> contributors (see [Attribution](#inspiration-attribution-and-licence)). This fork
+> only adds the features listed below on top of it.
+
+### What this fork does differently
+
+Compared to the upstream repository, this fork currently:
+
+- includes the upstream fix from PR
+  [#8](https://github.com/madmachinations/blink/pull/8) (numeric push client ID /
+  UUID `Client-Id` header), which makes sign-in work again for affected accounts;
+- archives recordings into **readable folders** (system / camera / day) and shows
+  the same tree in the Media browser, with media IDs and `.mp4` URLs that
+  **gallery cards** such as the Camera Gallery Card can use (thumbnails, timeline);
+- lets you change **archive limits** (by age, by folder size or both) and
+  **per-camera archiving** from a dashboard, without reloading;
+- manages the **Sync Module USB drive**: delete originals after archiving, archive
+  the existing backlog, clean up a full drive (keep the last recorded days, delete
+  the rest), keep reading full drives, and a **USB drive full** sensor;
+- shows what the archive does in an **activity sensor and the logbook**;
+- documents all of this with a step-by-step guide and screenshots.
+
+Sections marked **(fork addition)** describe these features.
+
+> [!NOTE]
+> **This fork may be closed or archived at any time** — for example when its
+> features are available in the upstream repository, or when changes at Blink or
+> upstream break them and they are not worth maintaining separately. It follows
+> upstream and is not meant to compete with it. Prefer
+> [madmachinations/blink](https://github.com/madmachinations/blink) whenever it
+> covers what you need. Problems that also occur with upstream belong in the
+> upstream repository; problems with fork additions belong here. See
+> [switching back](#removing-the-integration-or-switching-back-fork-addition).
 
 **Live video, recordings and Blink camera controls for Home Assistant.**
 
 Bring on-demand Blink camera video with listening audio into Home Assistant,
 alongside snapshots, USB and cloud recordings, motion sensors and system controls.
+Archive your recordings automatically, browse them in a gallery and keep the
+Sync Module's USB drive from filling up — without a Blink subscription.
 
 Blink Live is standalone and uses the `blink_live` domain. It can run alongside
 HA's official Blink integration with separate credentials, devices and entities.
+
+![Recordings in a gallery card, sorted by day, with thumbnails and a filter per camera](docs/images/gallery-card.jpg)
+
+## Contents
+
+- [What this fork does differently](#what-this-fork-does-differently)
+- [Features](#features)
+- [Current limitations](#current-limitations-and-work-in-progress)
+- [Installation](#installation)
+- [Step by step: a recordings dashboard](#step-by-step-a-recordings-dashboard-fork-addition)
+- [Recordings and archive](#recordings-and-archive)
+- [USB storage management](#usb-storage-management-fork-addition)
+- [Entities](#entities)
+- [Actions and events](#automation-actions-and-events)
+- [Helpful cards and add-ons](#helpful-cards-and-add-ons-fork-addition)
+- [Troubleshooting](#troubleshooting-fork-addition)
+- [Cameras, motion and doorbells](#cameras-motion-and-doorbells)
+- [Apple Home](#apple-home-through-homekit-bridge) ·
+  [RTSP server](#optional-rtsp-server) ·
+  [HTTP event requests](#optional-http-event-requests)
+- [Removing the integration or switching back](#removing-the-integration-or-switching-back-fork-addition)
+- [Credentials](#credentials) · [Development CLI](#development-cli-client) ·
+  [Attribution and licence](#inspiration-attribution-and-licence)
 
 ## Features
 
@@ -30,8 +82,11 @@ HA's official Blink integration with separate credentials, devices and entities.
 | Apple Home integration | Camera streaming with listening audio and linked doorbell/motion entities through HA's HomeKit Bridge. |
 | Camera thumbnails | Blink's latest stored image displayed without waking the camera, plus an action to take a fresh snapshot. |
 | USB and cloud recordings | Discover and download clips from Sync Module USB storage, Blink cloud storage, or both. |
-| Optional recording archive | Automatic downloads, configurable local retention and playback in HA's Media browser. |
-| USB storage management (fork addition) | Archive the existing USB backlog by age, delete USB originals after archiving or in the background, keep reading full drives, limit the archive by size, sort the archive by system, camera and day, and follow progress with sensors. |
+| Recording archive | Automatic downloads into readable folders (system / camera / day), playback in HA's Media browser and in gallery cards. |
+| Archive limits (fork addition) | Keep the archive by age, by folder size or both — switchable from a dashboard without reloading. |
+| Per-camera archiving (fork addition) | Choose which cameras are archived with one switch per camera. |
+| USB storage management (fork addition) | Delete USB originals after archiving, archive the existing backlog, clean up a full drive (keep the last recorded days, delete the rest) and get a "USB drive full" sensor. |
+| Activity log (fork addition) | A sensor and logbook entries that show what the archive is doing: archived files, USB deletions, queues, errors. |
 | Motion sensors | Live notification-driven Motion sensors per camera; recording-derived detection remains available when live events are disabled. |
 | Camera controls | Enable or disable motion detection on individual cameras and doorbells. |
 | System controls | Arm or disarm each Blink system. |
@@ -52,13 +107,17 @@ HA's official Blink integration with separate credentials, devices and entities.
 - Two-way talk, HomeKit Secure Video and continuous recording are not provided.
   Live sessions default to 60 seconds and can be configured up to 300 seconds.
 - Blink connectivity is required, including for USB retrieval. This is not a
-  direct local connection to the cameras or USB drive. Cloud recordings must
-  already be accessible to your Blink account; this integration does not provide
-  a cloud storage subscription.
+  direct local connection to the cameras or USB drive. Each USB clip is relayed
+  through Blink's servers, so archiving a large backlog takes hours. Cloud
+  recordings must already be accessible to your Blink account; this integration
+  does not provide a cloud storage subscription.
+- Blink reports **no USB drive capacity, free space or clip sizes**, and lists only
+  part of a full drive (about 1000 recordings have been observed). A fill level in
+  GB or percent is therefore not available; there is a "drive full" sensor instead.
 
 Blink's APIs are private and may change.
 
-## Install in Home Assistant
+## Installation
 
 ### Requirements
 
@@ -68,9 +127,22 @@ Blink's APIs are private and may change.
 - A Blink account and outbound connectivity to Blink.
 - Active Sync Module USB storage for USB clips, or accessible cloud recordings
   for cloud retrieval.
-- A writable persistent directory if you want to archive downloaded recordings.
+- A writable persistent directory if you want to archive downloaded recordings
+  (for example HA's `/media` folder or a mounted network share).
 
 The official Blink integration can remain enabled. Blink Live signs in separately.
+
+### Install with HACS or the Marketplace
+
+1. Add [Basti256/blink](https://github.com/Basti256/blink) (this fork) or
+   [madmachinations/blink](https://github.com/madmachinations/blink) (upstream, without
+   the fork additions) as a custom **Integration** repository in HACS (or the
+   Marketplace of newer HA versions).
+2. Download Blink Live and restart HA.
+3. Continue with [Sign in](#sign-in).
+
+Updates appear in HACS/the Marketplace like for any other custom integration.
+If an update does not show up, use **Update information** on the repository first.
 
 ### Manual installation
 
@@ -78,23 +150,249 @@ The official Blink integration can remain enabled. Blink Live signs in separatel
    installation. Alternatively, download `blink-live-homeassistant.zip` from a
    GitHub Release and extract it into `/config/`.
 2. Restart Home Assistant.
-3. Open **Settings → Devices & services → Add integration → Blink Live**.
-4. Follow the Blink sign-in link, complete login/MFA, and paste the final callback
+3. Continue with [Sign in](#sign-in).
+
+### Sign in
+
+1. Open **Settings → Devices & services → Add integration → Blink Live**.
+2. Follow the Blink sign-in link, complete login/MFA, and paste the final callback
    URL into the HA form. Enter any additional verification code requested.
-5. Open the new Blink Live devices to find cameras, sensors, buttons and switches.
+3. Open the new Blink Live devices to find cameras, sensors, buttons and switches.
 
 The callback starts with `https://applinks.blink.com/signin/callback`. A failed
 final browser page is expected; copy its URL from the address bar. If Safari or
 the Blink app hides the callback, use a desktop browser such as Firefox. Do not
 share callback URLs or credential files.
 
-### HACS installation
+## Step by step: a recordings dashboard (fork addition)
 
-1. Add [Basti256/blink](https://github.com/Basti256/blink) (this fork) or
-   [madmachinations/blink](https://github.com/madmachinations/blink) (upstream, without
-   the fork additions) as a custom **Integration** repository in HACS.
-2. Download Blink Live and restart HA.
-3. Follow manual installation steps 3–5 above.
+This walkthrough builds the setup shown in the screenshots: recordings are
+archived automatically, sorted by camera and day, playable in a gallery, and the
+USB drive is kept free. Entity IDs below are examples; use the ones of your
+installation (**Settings → Devices & services → Blink Live → entities**).
+
+### 1. Choose an archive folder
+
+The archive needs a folder that HA can write to and that survives restarts and
+updates. Simple options:
+
+- HA's local media folder `/media` (shown under **Media → Local media** too), or
+- a network share mounted in HA (**Settings → System → Storage → Add network
+  storage**, usage *Media*), which also appears below `/media`.
+
+A folder outside `/media` and `/config` must be listed in
+[`allowlist_external_dirs`](https://www.home-assistant.io/integrations/homeassistant/#allowlist_external_dirs).
+
+### 2. Turn on automatic downloads
+
+Open **Settings → Devices & services → Blink Live → Configure → Recordings and
+playback** and set:
+
+| Setting | Value used here |
+| --- | --- |
+| Recording sources | `usb` |
+| Automatically download newly discovered clips | on |
+| Existing archive directory inside HA | `/media` (or your share) |
+| Archive layout | `structured` |
+| Delete USB original after it is archived | on, once you have checked that archiving works (see [step 7](#7-keep-the-usb-drive-free)) |
+
+<p>
+  <img src="docs/images/options-recordings-1.png" alt="Options: recording sources, automatic downloads, archive directory and limits" width="380">
+  <img src="docs/images/options-recordings-2.png" alt="Options: archive layout and deleting USB originals" width="380">
+</p>
+
+With `structured`, each recording becomes
+`SYSTEM/CAMERA/YYYY-MM-DD/YYYY-MM-DD_HH-MM-SS_CAMERA.mp4`, for example
+`Home/Front Door/2026-11-27/2026-11-27_14-32-05_Front Door.mp4`. The same tree is
+shown under **Media → Blink Live recordings**, in file managers, Nextcloud or Immich.
+
+### 3. Add a gallery
+
+Install the [Camera Gallery Card](#camera-gallery-card) (HACS/Marketplace,
+category *Dashboard*) and add it with one media source per camera folder:
+
+```yaml
+type: custom:camera-gallery-card
+source_mode: media
+media_sources:
+  - media-source://blink_live/ENTRY_ID/dir/Home/Front Door
+  - media-source://blink_live/ENTRY_ID/dir/Home/Backyard
+path_datetime_format: YYYY-MM-DD/YYYY-MM-DD_HH-mm-ss
+thumb_sort_order: newest
+capture_video_thumbnails: true
+live_enabled: false
+allow_bulk_delete: false
+object_filters:            # one filter button per camera (matches the path)
+  - front door: mdi:door
+  - backyard: mdi:tree
+```
+
+Pick the folders in the card's visual editor (it browses **Blink Live
+recordings**) to get the exact `media_sources`. `ENTRY_ID` is the ID of the Blink
+Live configuration entry; see [Browsing recordings](#browsing-recordings) for the
+ID format.
+
+### 4. Add archive controls
+
+![Archive controls: drive full sensor, queue, size, retention mode, limits and per-camera switches](docs/images/archive-controls.png)
+
+```yaml
+type: grid
+cards:
+  - type: heading
+    heading: Archive
+  - type: tile
+    entity: binary_sensor.blink_live_system_home_usb_drive_full
+    name: USB drive full
+    state_content: [state, storage_status]
+  - type: tile
+    entity: sensor.blink_live_system_home_archive_queue
+  - type: tile
+    entity: sensor.blink_live_archive_size
+  - type: tile
+    entity: sensor.blink_live_archive_progress
+  - type: tile
+    entity: select.blink_live_archive_retention
+    features: [{type: select-options}]
+  - type: tile                       # only shown when the mode uses days
+    entity: number.blink_live_archive_retention_days
+    features: [{type: numeric-input, style: buttons}]
+    visibility:
+      - condition: state
+        entity: select.blink_live_archive_retention
+        state: [days, days_and_size]
+  - type: tile                       # only shown when the mode uses the size
+    entity: number.blink_live_archive_size_limit
+    features: [{type: numeric-input, style: buttons}]
+    visibility:
+      - condition: state
+        entity: select.blink_live_archive_retention
+        state: [size, days_and_size]
+  - type: heading
+    heading: Archive recordings per camera
+    heading_style: subtitle
+  - type: tile
+    entity: switch.blink_live_front_door_archive_recordings
+  - type: tile
+    entity: switch.blink_live_backyard_archive_recordings
+```
+
+### 5. Follow what the archive is doing
+
+![Archive activity: running operation and the latest entries](docs/images/archive-activity.png)
+
+```yaml
+type: markdown
+content: >-
+  {% set a = 'sensor.blink_live_archive_activity' %}
+  {% set e = state_attr(a, 'entries') or [] %}
+  **Running:** {{ state_attr(a, 'operation') }}
+  {%- if state_attr(a, 'queued') %} · {{ state_attr(a, 'queued') }} queued{% endif %}
+  {%- if state_attr(a, 'usb_cleanup') %} · USB cleanup active{% endif %}
+
+  | Time | Kind | Message |
+  |---|---|---|
+  {% for x in e[:10] -%}
+  | {{ as_local(as_datetime(x.time)).strftime('%H:%M:%S') }} | {{ x.kind }} | {{ x.message }} |
+  {% endfor %}
+```
+
+Older entries are in the **logbook** (entity *Blink Live archive activity*,
+name "Blink Live").
+
+### 6. Keep camera images fresh
+
+Blink thumbnails only change after a recording or a snapshot. Battery cameras
+should not be woken too often; every few hours is a good compromise:
+
+```yaml
+alias: Blink snapshots every 3 hours
+triggers:
+  - trigger: time_pattern
+    hours: /3
+    minutes: 7
+actions:
+  - action: blink_live.take_snapshot
+    data:
+      entity_id: camera.blink_live_front_door
+    continue_on_error: true
+  - delay: 10
+  - action: blink_live.take_snapshot
+    data:
+      entity_id: camera.blink_live_backyard
+    continue_on_error: true
+```
+
+### 7. Keep the USB drive free
+
+Blink never deletes USB recordings itself; a full drive stops recording. Check
+once that deletions work, then let the integration keep the drive free:
+
+1. Run `blink_live.delete_usb_clips` with `scope: archived`. Only recordings with
+   a verified archive copy are deleted. Check in the Blink app that exactly those
+   recordings are gone from Local Storage.
+2. Turn on **Delete USB original after it is archived** (step 2). From now on,
+   every archived recording is removed from the drive.
+3. If the drive is already full, clean it up once, for example keep the last 14
+   recorded days and delete everything older:
+
+![The USB cleanup action in Developer tools](docs/images/action-usb-cleanup.png)
+
+```yaml
+action: blink_live.usb_cleanup
+data:
+  recorded_days: 14
+  delete_older: true
+  confirm: true
+```
+
+4. Get notified when a drive is full anyway:
+
+```yaml
+alias: Blink USB drive full
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.blink_live_system_home_usb_drive_full
+    to: "on"
+actions:
+  - action: notify.notify
+    data:
+      title: Blink
+      message: The USB drive of the Blink system is full and no longer records.
+```
+
+### 8. Cameras and system controls
+
+![Arm switch, motion detection switches and motion sensors](docs/images/camera-system-controls.png)
+
+Tiles for the **Armed** switch of each system, the **Motion detection** switch and
+the **Motion** sensor of each camera complete the dashboard. See
+[System and camera controls](#system-and-camera-controls).
+
+## Recordings and archive
+
+### How archiving works
+
+```text
+Blink USB drive / cloud
+   │  poll (default every 60 s): list recordings
+   ▼
+new recording ──► queue ──► download ──► archive folder + index ──► "clip_saved" event
+                                              │
+                                              ├─► optional: delete USB original (verified copy only)
+                                              └─► retention: by age and/or folder size
+```
+
+- **Discovery** works without downloads; motion sensors and the
+  `blink_live_clip_available` event use it.
+- **Archiving** needs *Automatically download newly discovered clips* and an
+  archive directory. Recordings that were already on the drive the first time it
+  was listed are not archived automatically; use the
+  [USB backlog](#archiving-the-existing-usb-backlog) or the
+  [USB cleanup](#cleaning-up-a-usb-drive) for them.
+- **Everything runs in the background** in portions of at most 60 seconds per
+  refresh, so switches, polling and new recordings are never held up.
+- What is happening right now is shown by the [activity sensor](#archive-sensors-and-activity-log).
 
 ### Configure recordings and playback
 
@@ -111,7 +409,7 @@ event delivery have their own options sections and can be enabled independently.
 | Archive directory | Empty | Text field requiring the full absolute filesystem path to the archive folder, as seen by the running HA process. For a folder inside your HA configuration directory, use that directory's actual absolute path: `/config/videos` if HA's configuration is at `/config`. The archive folder must already exist, be writable and persistent, and be included in `allowlist_external_dirs`. A separate persistent directory outside the configuration directory is also supported. |
 | Retention | 30 days | Keep local copies for this many days after saving; `0` retains indefinitely. |
 | Archive size limit (fork addition) | 0 (no limit) | Keep the archive below this many GB; the oldest recordings are removed first. Works together with Retention: whichever limit is reached first applies. |
-| Archive layout (fork addition) | `flat` | `flat`, `by_system` or `structured`. Controls folders and file names of new archive files. See [Archive layouts](#archive-layouts-fork-addition). |
+| Archive layout (fork addition) | `flat` | `flat`, `by_system` or `structured`. Controls folders and file names of new archive files. See [Archive layouts](#archive-layouts). |
 | Delete USB original after archiving | Off | After a USB clip is saved to the configured archive directory and verified, delete it from the Sync Module's USB drive. **Cannot be undone.** See below. |
 | Poll interval | 60 seconds | Refresh devices and discover completed recordings; minimum 30 seconds. |
 | Maximum live session | 60 seconds | Limit live sessions; maximum 300 seconds. |
@@ -168,7 +466,9 @@ archive is larger than the limit, recordings are removed oldest first, by their
 recording time, until it fits. Choose either limit, both, or neither (`0` for both
 keeps everything).
 
-### Dashboard controls for the archive (fork addition)
+### Archive limits from a dashboard (fork addition)
+
+<img src="docs/images/archive-controls.png" alt="Archive controls in a dashboard" width="380">
 
 These entities change archive settings without opening the options dialog and
 without reloading the integration. Changes are used on the next refresh.
@@ -195,20 +495,138 @@ without reloading the integration. Changes are used on the next refresh.
   The setting is stored with the archive index and also works while the camera
   is offline.
 
-### USB drive status (fork addition)
+### Archive layouts
 
-Each **Blink Live System** device has a **USB drive full** binary sensor
-(problem class). It is on when a Sync Module of that system reports the USB
-storage status `full` or `memory_full`; the `storage_status` attribute shows the
-reported value. Use it for a notification: a full drive stops recording until
-space is freed, for example with *Delete USB original after archiving*.
+**(fork addition)**
 
-Blink does **not** report the capacity, the free space or the size of the clips
-on a USB drive (the clip listing reports a size of `0`), and the listing has been
-observed to stop at 1000 clips on a full 32 GB drive. A fill level in GB or
-percent is therefore not available.
+The archive layout decides where new archive files are written and how they are
+named. It only applies to downloads into the configured archive directory;
+`blink_live.download_clip` with another `directory` always uses the `flat` name.
 
-### Deleting USB originals after archiving (fork addition)
+| Layout | Path below the archive directory |
+| --- | --- |
+| `flat` (default) | `blink-live-CLIP_ID.mp4`, all files in one folder, as upstream. |
+| `by_system` | `SYSTEM/YYYY-MM-DD_HH-MM-SS_CAMERA.mp4`, one folder per Blink system. |
+| `structured` | `SYSTEM/CAMERA/YYYY-MM-DD/YYYY-MM-DD_HH-MM-SS_CAMERA.mp4` |
+
+For example, with `structured` a clip from the camera "Front Door" of the system
+"Home" recorded on 27 November 2026 at 14:32:05 local time is saved as
+`Home/Front Door/2026-11-27/2026-11-27_14-32-05_Front Door.mp4`.
+
+- Dates and times use Home Assistant's configured time zone.
+- With `by_system` and `structured`, the file modification time is set to the
+  recording time, so file managers, Nextcloud, Immich and gallery cards sort
+  recordings correctly, including backlog downloads made days later.
+- `SYSTEM` and `CAMERA` are the names from the Blink app, made safe for file
+  systems: letters (including umlauts), digits, spaces, `-`, `_` and `.` are kept,
+  anything else becomes `_`, and names are limited to 64 characters. Renaming a
+  system or camera in the Blink app only affects new files.
+- Two recordings of the same camera in the same second never overwrite each
+  other; the second one gets a short clip ID suffix.
+- Retention and the size limit remove folders that became empty, but never the
+  archive directory itself.
+- Changing the layout does not move existing files. They stay indexed and keep
+  playing in the Media browser and keep counting for retention.
+
+### Browsing recordings
+
+**(fork addition)**
+
+**Media → Blink Live recordings** shows the archive exactly like a file manager
+shows the archive directory: the same folders and the same file names, whatever
+archive layout is configured. Files from an earlier layout appear where they are,
+for example `blink-live-CLIP_ID.mp4` next to the `structured` folders.
+
+- Dated folders and files (`YYYY-MM-DD…`) are listed newest first, everything
+  else alphabetically, folders before files.
+- Only indexed files that still exist unchanged are shown. Replaced or modified
+  files are hidden and can no longer be played.
+- Files downloaded with `blink_live.download_clip` into another directory are
+  shown at the top level by file name.
+- If the archive directory is inside HA's local media folder (for example
+  `/media`), the same files also appear under **Local media**. That view only
+  shows files; playback, verification and indexing belong to Blink Live recordings.
+- Playback URLs end in `.mp4` (`/api/blink_live/archive/ENTRY_ID/CLIP_KEY.mp4`),
+  so players and gallery cards recognise the file as a video, for example to
+  create thumbnails from its first frame.
+- Media IDs contain the archive path, for example
+  `media-source://blink_live/ENTRY_ID/file/Home/Front Door/2026-11-27/2026-11-27_14-32-05_Front Door.mp4`
+  (folders: `.../ENTRY_ID/dir/Home/Front Door`). Gallery cards that read the
+  date and time from the media path can use them directly. With the
+  `structured` layout, point such a card at one camera folder and use the
+  format `YYYY-MM-DD/YYYY-MM-DD_HH-mm-ss`. Older IDs (`ENTRY_ID/CLIP_ID`) still play.
+
+### Deleting archive files yourself (fork addition)
+
+You can delete archive files with a file manager, Samba, Nextcloud and so on. On
+the next refresh Blink Live notices files that no longer exist and removes them
+from its index; an info log line states how many. Until then they are hidden in
+the browser already.
+
+- If the archive directory is empty or unavailable (for example a disconnected
+  network share), nothing is removed from the index. Entries reappear when the
+  files are back.
+- A recording whose index entry was removed counts as not archived again. If it
+  is still on the USB drive, `blink_live.archive_usb_backlog` can archive it again.
+- If the USB original was already deleted, the recording is gone for good; see the
+  warning in [Deleting USB originals after archiving](#deleting-usb-originals-after-archiving).
+
+### Archive sensors and activity log
+
+**(fork addition)**
+
+Account-level entities are grouped on a **Blink Live** device: the three archive
+sensors below and, with live events enabled, the Blink Live events connection
+sensor.
+
+| Sensor | State | Attributes |
+| --- | --- | --- |
+| Blink Live archive queue | Recordings waiting: new recordings, USB backlog and USB deletions. | `new_recordings`, `usb_backlog`, `usb_deletions`, `operation` |
+| Blink Live archive progress | Percent of the current run that is finished; `100` when idle. | `active`, `total`, `done`, `failed`, `current_clip`, `current_clip_percent` |
+| Blink Live archive size | Size of all indexed archive files in GB. | `recordings`, `size_limit_gb` |
+| Blink Live archive activity | The newest activity message, for example `Archived Home / Front Door 2026-11-21 16:57:21 (1.2 MB)`. | `operation`, `queued`, `usb_cleanup`, `entries` |
+
+**Archive activity:** `entries` holds the last 30 activity entries, newest first,
+each with `time` (UTC), `kind` and `message`. Kinds: `archived`, `usb_deleted`,
+`queued`, `finished`, `pruned`, `error`, `info`. The list is kept in memory only
+(empty after a restart) and is not written to the recorder database. Every entry
+is also fired as a `blink_live_activity` event and shown in the **logbook** as
+"Blink Live", so the history stays available there. Example markdown card:
+
+```yaml
+type: markdown
+content: >
+  {% for e in state_attr('sensor.blink_live_archive_activity', 'entries') or [] %}
+  {{ as_local(as_datetime(e.time)).strftime('%H:%M:%S') }} {{ e.message }}
+  {% endfor %}
+```
+
+Each **Blink Live System** device additionally has an **Archive queue** sensor
+with the same counts for that system only, for example to show one building on
+a dashboard. Its attributes are `new_recordings`, `usb_backlog`, `usb_deletions`
+and `network_id`.
+
+A run starts when the first item is queued and ends when all queues are empty.
+`current_clip_percent` shows the download of the clip in progress when Blink
+reports its size. Use the progress sensor in a dashboard, for example with a gauge
+or a tile card.
+
+## USB storage management (fork addition)
+
+Blink never deletes recordings from the Sync Module's USB drive. When it is full,
+the system stops recording to it. The tools below archive and remove recordings
+safely. Overview:
+
+| Goal | Use |
+| --- | --- |
+| Keep the drive free from now on | Option **Delete USB original after it is archived** |
+| Archive what is already on the drive (last N days) | `blink_live.archive_usb_backlog` |
+| Free a full drive: keep the last N recorded days, delete the rest | `blink_live.usb_cleanup` |
+| Delete archived or all recordings from the drive | `blink_live.delete_usb_clips` |
+| Stop any of the above | `blink_live.cancel_usb_queues` |
+| Know when a drive is full | binary sensor **USB drive full** |
+
+### Deleting USB originals after archiving
 
 > **After a USB original is deleted, the archive file is the only copy of that
 > recording.** Deleting archive files yourself, or a retention or size limit that
@@ -239,79 +657,7 @@ historical baseline) are only archived and deleted when you queue them with
 Archive retention is independent: set retention to `0` to keep the archive
 copies forever, because after deletion they are the only copy.
 
-### Archive layouts (fork addition)
-
-The archive layout decides where new archive files are written and how they are
-named. It only applies to downloads into the configured archive directory;
-`blink_live.download_clip` with another `directory` always uses the `flat` name.
-
-| Layout | Path below the archive directory |
-| --- | --- |
-| `flat` (default) | `blink-live-CLIP_ID.mp4`, all files in one folder, as upstream. |
-| `by_system` | `SYSTEM/YYYY-MM-DD_HH-MM-SS_CAMERA.mp4`, one folder per Blink system. |
-| `structured` | `SYSTEM/CAMERA/YYYY-MM-DD/YYYY-MM-DD_HH-MM-SS_CAMERA.mp4` |
-
-For example, with `structured` a clip from the camera "Aussen" of the system
-"Sonnenhof" recorded on 27 November 2026 at 14:32:05 local time is saved as
-`Sonnenhof/Aussen/2026-11-27/2026-11-27_14-32-05_Aussen.mp4`.
-
-- Dates and times use Home Assistant's configured time zone.
-- With `by_system` and `structured`, the file modification time is set to the
-  recording time, so file managers, Nextcloud, Immich and gallery cards sort
-  recordings correctly, including backlog downloads made days later.
-- `SYSTEM` and `CAMERA` are the names from the Blink app, made safe for file
-  systems: letters (including umlauts), digits, spaces, `-`, `_` and `.` are kept,
-  anything else becomes `_`, and names are limited to 64 characters. Renaming a
-  system or camera in the Blink app only affects new files.
-- Two recordings of the same camera in the same second never overwrite each
-  other; the second one gets a short clip ID suffix.
-- Retention and the size limit remove folders that became empty, but never the
-  archive directory itself.
-- Changing the layout does not move existing files. They stay indexed and keep
-  playing in the Media browser and keep counting for retention.
-
-### Browsing recordings (fork addition)
-
-**Media → Blink Live recordings** shows the archive exactly like a file manager
-shows the archive directory: the same folders and the same file names, whatever
-archive layout is configured. Files from an earlier layout appear where they are,
-for example `blink-live-CLIP_ID.mp4` next to the `structured` folders.
-
-- Dated folders and files (`YYYY-MM-DD…`) are listed newest first, everything
-  else alphabetically, folders before files.
-- Only indexed files that still exist unchanged are shown. Replaced or modified
-  files are hidden and can no longer be played.
-- Files downloaded with `blink_live.download_clip` into another directory are
-  shown at the top level by file name.
-- If the archive directory is inside HA's local media folder (for example
-  `/media`), the same files also appear under **Local media**. That view only
-  shows files; playback, verification and indexing belong to Blink Live recordings.
-- Playback URLs end in `.mp4` (`/api/blink_live/archive/ENTRY_ID/CLIP_KEY.mp4`),
-  so players and gallery cards recognise the file as a video, for example to
-  create thumbnails from its first frame.
-- Media IDs contain the archive path, for example
-  `media-source://blink_live/ENTRY_ID/file/Sonnenhof/Aussen/2026-11-27/2026-11-27_14-32-05_Aussen.mp4`
-  (folders: `.../ENTRY_ID/dir/Sonnenhof/Aussen`). Gallery cards that read the
-  date and time from the media path can use them directly. With the
-  `structured` layout, point such a card at one camera folder and use the
-  format `YYYY-MM-DD/YYYY-MM-DD_HH-mm-ss`. Older IDs (`ENTRY_ID/CLIP_ID`) still play.
-
-### Deleting archive files yourself (fork addition)
-
-You can delete archive files with a file manager, Samba, Nextcloud and so on. On
-the next refresh Blink Live notices files that no longer exist and removes them
-from its index; an info log line states how many. Until then they are hidden in
-the browser already.
-
-- If the archive directory is empty or unavailable (for example a disconnected
-  network share), nothing is removed from the index. Entries reappear when the
-  files are back.
-- A recording whose index entry was removed counts as not archived again. If it
-  is still on the USB drive, `blink_live.archive_usb_backlog` can archive it again.
-- If the USB original was already deleted, the recording is gone for good; see the
-  warning in [Deleting USB originals after archiving](#deleting-usb-originals-after-archiving-fork-addition).
-
-### Archiving the existing USB backlog (fork addition)
+### Archiving the existing USB backlog
 
 Clips that were already on the drive when a USB source was first listed form the
 historical baseline and are not archived automatically. Run
@@ -330,7 +676,7 @@ Each USB clip is relayed from the Sync Module through Blink's servers before it 
 downloaded, so a full drive can take hours. `blink_live.cancel_usb_queues` stops
 the backlog and any USB deletion; new recordings keep being archived.
 
-### Deleting USB recordings in the background (fork addition)
+### Deleting USB recordings in the background
 
 `blink_live.delete_usb_clips` queues USB recordings for deletion:
 
@@ -344,7 +690,7 @@ budget per refresh, in batches that share one manifest listing per Sync Module.
 Clips that are already gone count as done. A failed batch is logged and dropped,
 so one bad clip cannot block the queue; run the action again to retry.
 
-### Cleaning up a USB drive (fork addition)
+### Cleaning up a USB drive
 
 `blink_live.usb_cleanup` keeps the last recorded days of each Blink system and,
 if wanted, deletes everything older from the USB drive:
@@ -378,7 +724,7 @@ recording of its Sync Module is added to the index without a
 recordings are downloaded in portions of at most 60 seconds per refresh, so a
 long queue does not hold up other actions such as switches.
 
-### Full USB drives (fork addition)
+### Full USB drives and the drive full sensor
 
 A full drive can no longer record, but its clips can still be listed, downloaded
 and deleted, which is how it gets space back. Blink Live treats the USB storage
@@ -389,43 +735,143 @@ is logged at info level when it changes, for example
 reports a different value on your system, it stays unreadable; please report the
 logged value.
 
-### Archive progress sensors (fork addition)
+Each **Blink Live System** device has a **USB drive full** binary sensor
+(problem class). It is on when a Sync Module of that system reports the USB
+storage status `full` or `memory_full`; the `storage_status` attribute shows the
+reported value. Use it for a notification: a full drive stops recording until
+space is freed, for example with *Delete USB original after archiving*.
 
-Account-level entities are grouped on a **Blink Live** device: the three archive
-sensors below and, with live events enabled, the Blink Live events connection
-sensor.
+Blink does **not** report the capacity, the free space or the size of the clips
+on a USB drive (the clip listing reports a size of `0`), and the listing has been
+observed to stop at 1000 clips on a full 32 GB drive. A fill level in GB or
+percent is therefore not available.
 
-| Sensor | State | Attributes |
+## Entities
+
+Entity names below are the defaults; HA builds the entity ID from the device and
+entity name (for example `switch.blink_live_front_door_motion_detection`).
+
+| Device | Entity | Type | Purpose |
+| --- | --- | --- | --- |
+| Each camera | *(camera)* | camera | Live view and cached thumbnail; attributes `snapshot_url`, `rtsp_url`. |
+| Each camera | Motion | binary sensor | Motion from live events or from new recordings. |
+| Each camera | Live stream active | binary sensor | A live stream is pending or running. |
+| Each camera | Motion detection | switch | Blink's motion setting of the camera. |
+| Each camera | Archive recordings (fork addition) | switch | Archive this camera's recordings (on by default). |
+| Each camera | Recording | event | `clip_available`, `clip_saved`. |
+| Doorbells | Press, Ring doorbell, Ring on motion | event, button, switch | See [Motion and doorbell behavior](#motion-and-doorbell-behavior). |
+| Each Blink system | Armed | switch | Arm or disarm the system. |
+| Each Blink system | Archive queue (fork addition) | sensor | Recordings waiting for this system. |
+| Each Blink system | USB drive full (fork addition) | binary sensor | The USB drive reports full. |
+| Blink Live (account) | Archive queue, progress, size (fork addition) | sensor | See [Archive sensors](#archive-sensors-and-activity-log). |
+| Blink Live (account) | Archive activity (fork addition) | sensor | Latest activity and the last 30 entries. |
+| Blink Live (account) | Archive retention (fork addition) | select | Keep everything / by age / by folder size / both. |
+| Blink Live (account) | Archive retention days, Archive size limit (fork addition) | number | Values used by the retention mode. |
+| Blink Live (account) | Blink Live events connection | binary sensor | Live events transport (diagnostic). |
+
+## Automation actions and events
+
+| Action | Purpose | Returns |
 | --- | --- | --- |
-| Blink Live archive queue | Recordings waiting: new recordings, USB backlog and USB deletions. | `new_recordings`, `usb_backlog`, `usb_deletions`, `operation` |
-| Blink Live archive progress | Percent of the current run that is finished; `100` when idle. | `active`, `total`, `done`, `failed`, `current_clip`, `current_clip_percent` |
-| Blink Live archive size | Size of all indexed archive files in GB. | `recordings`, `size_limit_gb` |
-| Blink Live archive activity | The newest activity message, for example `Archived Sonnenhof / Einfahrt 2026-11-21 16:57:21 (1.2 MB)`. | `operation`, `queued`, `usb_cleanup`, `entries` |
+| `blink_live.take_snapshot` | Take a new thumbnail for a camera (`entity_id`) and refresh its cached image. | – |
+| `blink_live.refresh_clips` | Discover recordings now; optional `entry_id`. | – |
+| `blink_live.download_clip` | Download a known clip: camera `entity_id`, stable `clip_id`, optional allowed `directory`. | `path`, `clip_id` |
+| `blink_live.archive_usb_backlog` (fork addition) | Queue USB recordings of the last `days` days that are not archived yet. | `queued` |
+| `blink_live.usb_cleanup` (fork addition) | Archive the last `recorded_days` recorded days; with `delete_older` and `confirm` delete everything older from the drive. | `archive_from` per system |
+| `blink_live.delete_usb_clips` (fork addition) | Delete USB recordings: `scope` `archived` (verified copies only) or `all` (requires `confirm: true`). | `queued` |
+| `blink_live.cancel_usb_queues` (fork addition) | Stop USB backlog, USB deletion and USB cleanup. | `removed` |
 
-**Archive activity:** `entries` holds the last 30 activity entries, newest first,
-each with `time` (UTC), `kind` and `message`. Kinds: `archived`, `usb_deleted`,
-`queued`, `finished`, `pruned`, `error`, `info`. The list is kept in memory only
-(empty after a restart) and is not written to the recorder database. Every entry
-is also fired as a `blink_live_activity` event and shown in the **logbook** as
-"Blink Live", so the history stays available there. Example markdown card:
+All fork actions accept an optional `entry_id` to select one Blink Live account.
+Examples:
 
 ```yaml
-type: markdown
-content: >
-  {% for e in state_attr('sensor.blink_live_archive_activity', 'entries') or [] %}
-  {{ as_local(as_datetime(e.time)).strftime('%H:%M:%S') }} {{ e.message }}
-  {% endfor %}
+# Archive the last 7 days that are still on the USB drive
+action: blink_live.archive_usb_backlog
+data:
+  days: 7
 ```
 
-Each **Blink Live System** device additionally has an **Archive queue** sensor
-with the same counts for that system only, for example to show one building on
-a dashboard. Its attributes are `new_recordings`, `usb_backlog`, `usb_deletions`
-and `network_id`.
+```yaml
+# Free a full drive: keep the last 14 recorded days, delete everything older
+action: blink_live.usb_cleanup
+data:
+  recorded_days: 14
+  delete_older: true
+  confirm: true
+```
 
-A run starts when the first item is queued and ends when all queues are empty.
-`current_clip_percent` shows the download of the clip in progress when Blink
-reports its size. Use the progress sensor in a dashboard, for example with a gauge
-or a tile card.
+```yaml
+# Delete only recordings that have a verified archive copy
+action: blink_live.delete_usb_clips
+data:
+  scope: archived
+```
+
+```yaml
+# Change the archive limit from an automation
+action: select.select_option
+target:
+  entity_id: select.blink_live_archive_retention
+data:
+  option: days_and_size
+```
+
+| Event | Meaning |
+| --- | --- |
+| `blink_live_clip_available` | A previously unseen USB/cloud recording was discovered. Older recordings that only become visible after USB deletions do not fire it. |
+| `blink_live_clip_saved` | A complete local recording and archive index were committed; data includes `path`. |
+| `blink_live_motion_detected` | Motion arrived through live push, or was inferred from a recording with live events disabled. |
+| `blink_live_motion_cleared` | The motion reset timer expired for a camera. |
+| `blink_live_doorbell_pressed` | A press arrived through live push, a button/automation, or enabled motion routing. |
+| `blink_live_activity` (fork addition) | One archive activity entry: `entry_id`, `kind`, `message`. Shown in the logbook. |
+
+Each camera also has a Recording event entity with `clip_available` and `clip_saved`
+types. Use it for recording automations.
+
+## Helpful cards and add-ons (fork addition)
+
+### Camera Gallery Card
+
+[Camera Gallery Card](https://github.com/TheScubaDiver/camera-gallery-card)
+(HACS/Marketplace, category *Dashboard*) shows the archive as a timeline per day
+with thumbnails, a player, favourites and filter buttons. It reads the recording
+time from the media path, which is why the `structured` layout works best:
+
+| Option | Value for Blink Live | Why |
+| --- | --- | --- |
+| `source_mode` | `media` | Read from **Blink Live recordings**. |
+| `media_sources` | one entry per camera folder, `media-source://blink_live/ENTRY_ID/dir/SYSTEM/CAMERA` | The card expects the date folders directly below each source. |
+| `path_datetime_format` | `YYYY-MM-DD/YYYY-MM-DD_HH-mm-ss` | Day folder / file name of the `structured` layout. |
+| `thumb_sort_order` | `newest` | Newest recording first. |
+| `capture_video_thumbnails` | `true` | Thumbnails from the first video frame. |
+| `object_filters` | e.g. `- front door: mdi:door` | One filter button per camera; the filter matches the camera name in the path. |
+| `live_enabled`, `allow_bulk_delete` | `false` | Live view is better opened from the camera; deleting belongs to the archive limits. |
+
+See the [full example](#3-add-a-gallery). The card keeps a cache in the browser.
+After changing sources, or if thumbnails stay broken after an update, reload the
+page; if that does not help, clear the site data for your HA address (the card
+stores it as `cgc-cache` and `cgc_*`).
+
+### Built-in tools
+
+- **Media → Blink Live recordings**: the archive as folders, playable anywhere.
+- **Logbook**: every archive activity entry with its time ("Blink Live").
+- **Developer tools → Actions**: all actions above with a form, including
+  descriptions of every field.
+- **Network storage** (Settings → System → Storage): put the archive on a NAS
+  share; the same folders can then be opened with Samba, Nextcloud or Immich.
+
+## Troubleshooting (fork addition)
+
+| Problem | Cause and solution |
+| --- | --- |
+| Gallery shows "No media found" | The sources must point at camera folders (`…/dir/SYSTEM/CAMERA`), with the `structured` layout and `path_datetime_format: YYYY-MM-DD/YYYY-MM-DD_HH-mm-ss`. Older archives created with another layout are not dated by folder. |
+| Gallery shows the day but no recordings, or broken thumbnails | Update the integration (path-based media IDs and `.mp4` URLs), then reload the page or clear the card's browser cache. |
+| USB drive full, no new recordings | Run `blink_live.usb_cleanup` or `blink_live.delete_usb_clips`, then turn on *Delete USB original after it is archived*. A drive with a few hundred MB left can already report full. |
+| Old recordings appeared after deleting from USB | Blink lists only part of a full drive; deleting makes further recordings visible. They are added to the index without being treated as new. |
+| `Blink HTTP 409` in the log | The Sync Module is busy or unplugged; the queue continues on a later refresh. |
+| Archived files disappeared from the gallery | They were removed by the archive limits, or deleted on disk. With USB originals deleted, they are gone for good. Check the activity log (`pruned` entries). |
+| Nothing seems to happen | Look at **Blink Live archive activity**; its `operation` and the last entries show what runs and why something failed. |
 
 ## Cameras, motion and doorbells
 
@@ -617,42 +1063,6 @@ Our automated tests are offline. Live reception using Blink Live's existing Andr
 on a physical camera; use these checks to validate additional devices and accounts. Upstream
 reports successful reception on doorbell, Outdoor 3 and Mini Pan-Tilt hardware;
 that does not establish compatibility with every account or model.
-
-## Credentials
-
-OAuth credentials are stored in the config entry
-under `/config/.storage/core.config_entries`; your Blink password is not stored.
-Protect access to the config volume and backups. Use HA's reauthentication prompt
-to sign in again if authorization expires. The separate private push identity and
-recent delivery IDs are stored under `/config/.storage/blink_live.<entry_id>.push`.
-Raw push payloads are not logged or retained.
-
-RTSP credentials and HTTP rule templates (including any endpoint tokens or header
-secrets you enter) are also stored in the config entry. Passwords are masked in the
-RTSP form; request templates remain visible to HA administrators when editing a
-rule. These values are excluded from integration diagnostics and routine logs.
-
-## Automation actions and events
-
-| Action | Purpose |
-| --- | --- |
-| `blink_live.take_snapshot` | Take a new thumbnail for a camera and refresh its cached image. |
-| `blink_live.refresh_clips` | Discover recordings now; optionally supply `entry_id` to select an account. |
-| `blink_live.download_clip` | Download a known clip using camera `entity_id`, stable `clip_id`, and optional allowed `directory`. Returns `path` and `clip_id`. |
-| `blink_live.archive_usb_backlog` (fork addition) | Queue USB clips from the last `days` days that are not archived yet. Optional `entry_id`. Returns `queued`. |
-| `blink_live.delete_usb_clips` (fork addition) | Queue USB clips for deletion with `scope` `archived` or `all` (`all` requires `confirm: true`). Optional `entry_id`. Returns `queued`. |
-| `blink_live.cancel_usb_queues` (fork addition) | Stop the USB backlog and USB deletion queues. Optional `entry_id`. Returns `removed`. |
-
-| Event | Meaning |
-| --- | --- |
-| `blink_live_clip_available` | A previously unseen USB/cloud recording was discovered. |
-| `blink_live_clip_saved` | A complete local recording and archive index were committed. |
-| `blink_live_motion_detected` | Motion arrived through live push, or was inferred from a recording with live events disabled. |
-| `blink_live_motion_cleared` | The motion reset timer expired for a camera. |
-| `blink_live_doorbell_pressed` | A press arrived through live push, a button/automation, or enabled motion routing. |
-
-Each camera also has a Recording event entity with `clip_available` and `clip_saved`
-types. Use it for recording automations.
 
 ## Apple Home through HomeKit Bridge
 
@@ -862,6 +1272,40 @@ See Scrypted's [camera setup](https://docs.scrypted.app/add-camera.html),
 [Webhook implementation](https://github.com/koush/scrypted/tree/main/plugins/webhook),
 and [Dummy Switch implementation](https://github.com/koush/scrypted/tree/main/plugins/dummy-switch)
 for the existing endpoint and sensor capabilities used by this example.
+
+## Removing the integration or switching back (fork addition)
+
+Everything Blink Live creates is in its own `blink_live` domain, so it can be
+removed or replaced without touching the official Blink integration.
+
+- **Back to upstream:** point HACS/the Marketplace at
+  [madmachinations/blink](https://github.com/madmachinations/blink) and reinstall.
+  Fork entities (archive limits, per-camera switches, USB drive full, activity)
+  and fork actions disappear; dashboards and automations using them must be
+  adjusted. Archive files stay where they are.
+- **To the official Blink integration:** remove Blink Live under **Settings →
+  Devices & services**, then add the official integration. Camera, motion and arm
+  entities get new IDs; recordings are not archived any more.
+- **Keep your archive:** the archive folder is plain MP4 files in readable folders
+  and works without the integration. The index lives in `/config/.storage/` and is
+  removed with the integration.
+- Tip: use your own helpers, scripts and template entities between dashboards and
+  Blink Live entities, and keep Blink-specific actions inside your own scripts.
+  Switching integrations then only means changing those scripts.
+
+## Credentials
+
+OAuth credentials are stored in the config entry
+under `/config/.storage/core.config_entries`; your Blink password is not stored.
+Protect access to the config volume and backups. Use HA's reauthentication prompt
+to sign in again if authorization expires. The separate private push identity and
+recent delivery IDs are stored under `/config/.storage/blink_live.<entry_id>.push`.
+Raw push payloads are not logged or retained.
+
+RTSP credentials and HTTP rule templates (including any endpoint tokens or header
+secrets you enter) are also stored in the config entry. Passwords are masked in the
+RTSP form; request templates remain visible to HA administrators when editing a
+rule. These values are excluded from integration diagnostics and routine logs.
 
 ## Development CLI client
 
