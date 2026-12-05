@@ -657,6 +657,10 @@ retry for that clip. Clips that were on the drive before the first listing (the
 historical baseline) are only archived and deleted when you queue them with
 `blink_live.archive_usb_backlog`.
 
+A recording that is downloaded again (for example by the backlog or the
+cleanup) but already has a verified archive copy is not downloaded twice; with
+this option on, its USB original is deleted right away.
+
 Archive retention is independent: set retention to `0` to keep the archive
 copies forever, because after deletion they are the only copy.
 
@@ -714,6 +718,10 @@ data:
   *Archive recordings* off are skipped and keep their recordings on the drive.
 - With `delete_older: true`, all older recordings are deleted from the drive
   **without archiving**. This cannot be undone.
+- Recordings in the period that are already archived (for example archived
+  while deleting was off) are not downloaded again. With *Delete USB original
+  after it is archived*, their USB originals are deleted after the archive copy
+  has been verified; with it off, they stay on the drive.
 - **Saving comes first:** each recording in the period is downloaded, verified
   and only then deleted from the drive (with *Delete USB original after it is
   archived*), one at a time. Older recordings are only deleted while no listed

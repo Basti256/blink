@@ -400,6 +400,15 @@ class Recordings:
             else:
                 _LOGGER.debug("Download skipped: clip=%s already archived and verified", key)
                 await self._clear_pending(key)
+                if (
+                    self.delete_usb_after_archive
+                    and clip.source == "usb"
+                    and self.directory is not None
+                    and directory == self.directory
+                ):
+                    # Fork addition: an archived recording that is still on the
+                    # drive (archived while deleting was off) is removed now.
+                    await self._delete_usb_original(clip, existing)
                 return existing
         # Decide before resolving: only the configured archive counts as a safe copy.
         into_archive = self.directory is not None and directory == self.directory
@@ -799,7 +808,11 @@ class Recordings:
                 if clip is None or clip.source != "usb":
                     continue
                 if clip.created_at >= job["from"]:
-                    if key in self.state["archive"] or not self.camera_archived(clip.camera_key):
+                    if not self.camera_archived(clip.camera_key):
+                        continue
+                    # Already archived: only queued again to delete the USB original
+                    # (with Delete USB original after archiving; copy verified first).
+                    if key in self.state["archive"] and not self.delete_usb_after_archive:
                         continue
                     if key in queued:
                         waiting += 1
@@ -828,7 +841,9 @@ class Recordings:
         while self.state["backlog"] and time.monotonic() < deadline:
             key = self.state["backlog"][0]
             clip = self._clip(key)
-            if clip is None or key in self.state["archive"]:
+            if clip is None or (
+                key in self.state["archive"] and not self.delete_usb_after_archive
+            ):
                 self.state["backlog"].pop(0)
                 await self.save(self.state)
                 self._track_finished(clip is not None)
