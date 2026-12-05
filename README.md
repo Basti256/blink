@@ -227,11 +227,12 @@ so one bad clip cannot block the queue; run the action again to retry.
 
 A full drive can no longer record, but its clips can still be listed, downloaded
 and deleted, which is how it gets space back. Blink Live treats the USB storage
-status values `active` and `full` as readable. Each Sync Module's status is
-logged at info level when it changes, for example
-`Blink Live USB storage status: full (readable=True)`. If a full drive reports a
-different value on your system, it stays unreadable; please report the logged
-value.
+status values `active`, `memory_full` and `full` as readable. A Sync Module 2 with
+a full drive has been observed to report `memory_full`. Each Sync Module's status
+is logged at info level when it changes, for example
+`Blink Live USB storage status: memory_full (readable=True)`. If a full drive
+reports a different value on your system, it stays unreadable; please report the
+logged value.
 
 ### Archive progress sensors (fork addition)
 
