@@ -21,6 +21,11 @@ MAX_JSON = 8 * 1024 * 1024
 _LOGGER = logging.getLogger(__name__)
 
 
+# A full drive can no longer record, but its clips can still be listed,
+# downloaded and deleted, which is exactly how it gets space back.
+USB_READABLE_STATUSES = frozenset({"active", "full"})
+
+
 def remote_id(value) -> str:
     text = str(value)
     if not re.fullmatch(r"[0-9]+", text) or len(text) > 20:
@@ -289,15 +294,25 @@ class BlinkClient:
                 devices[device.key] = device
         self.devices = devices
         self.networks = networks
-        self.modules = {
-            int(row["id"]): SyncModule(
+        modules = {}
+        for row in data.get("sync_modules", []):
+            status = str(row.get("local_storage_status") or "")
+            module = SyncModule(
                 int(remote_id(row["id"])),
                 int(remote_id(row["network_id"])),
                 str(row.get("name", "Sync Module")),
-                row.get("local_storage_status") == "active",
+                status in USB_READABLE_STATUSES,
+                status,
             )
-            for row in data.get("sync_modules", [])
-        }
+            previous = self.modules.get(module.id) if self.modules else None
+            if previous is None or previous.local_storage_status != status:
+                # Status values are fixed protocol words; no names or identifiers are logged.
+                _LOGGER.info(
+                    "Blink Live USB storage status: %s (readable=%s)",
+                    status or "none", module.local_storage,
+                )
+            modules[module.id] = module
+        self.modules = modules
 
     async def set_network_armed(self, network_id: int, armed: bool) -> None:
         """Arm/disarm one Blink system, waiting for command and observed state."""
@@ -713,31 +728,47 @@ class BlinkClient:
         Returns False when the clip is already gone from the current manifest.
         Only call this after a verified local copy exists; Blink cannot restore it.
         """
-        if clip.account_id != self.account_id:
-            raise BlinkError("Recording belongs to another account")
-        if clip.source != "usb":
-            raise BlinkError("Only USB recordings can be deleted from storage")
-        module = self.modules.get(clip.module_id)
-        if module is None or not module.local_storage:
-            raise BlinkError("USB storage is unavailable")
-        async with self.module_lock(module.id):
-            # Same as downloads: resolve the current manifest ID, never a stale one.
-            _LOGGER.debug("USB delete: refreshing manifest for clip=%s", clip.key)
-            current = {item.key: item for item in await self._clips(module)}
-            if clip.key not in current:
-                _LOGGER.debug("USB delete: clip=%s already absent from USB storage", clip.key)
-                return False
-            clip = current[clip.key]
-            path = (
-                f"{self.storage_path(module)}/manifest/{remote_id(clip.manifest_id)}"
-                f"/clip/delete/{remote_id(clip.id)}"
-            )
-            _LOGGER.debug("USB delete: requesting removal of clip=%s", clip.key)
-            result = await self._storage_request("POST", path, {})
-            command_id = result.get("id", result.get("command_id"))
-            if command_id is not None:
-                await self.wait_command(module.network_id, int(remote_id(command_id)))
-            return True
+        return (await self.delete_usb_clips([clip]))[clip.key]
+
+    async def delete_usb_clips(self, clips: list[Clip]) -> dict[str, bool]:
+        """Delete several USB recordings with one manifest listing per Sync Module.
+
+        Returns {clip key: deleted}. False means the clip was already absent.
+        Stops at the first failure and raises; clips before it stay deleted.
+        """
+        by_module: dict[int, list[Clip]] = {}
+        for clip in clips:
+            if clip.account_id != self.account_id:
+                raise BlinkError("Recording belongs to another account")
+            if clip.source != "usb":
+                raise BlinkError("Only USB recordings can be deleted from storage")
+            by_module.setdefault(clip.module_id, []).append(clip)
+        results: dict[str, bool] = {}
+        for module_id, items in by_module.items():
+            module = self.modules.get(module_id)
+            if module is None or not module.local_storage:
+                raise BlinkError("USB storage is unavailable")
+            async with self.module_lock(module.id):
+                # Same as downloads: resolve the current manifest ID, never a stale one.
+                _LOGGER.debug("USB delete: refreshing manifest for %s clips", len(items))
+                current = {item.key: item for item in await self._clips(module)}
+                for clip in items:
+                    if clip.key not in current:
+                        _LOGGER.debug("USB delete: clip=%s already absent", clip.key)
+                        results[clip.key] = False
+                        continue
+                    listed = current[clip.key]
+                    path = (
+                        f"{self.storage_path(module)}/manifest/{remote_id(listed.manifest_id)}"
+                        f"/clip/delete/{remote_id(listed.id)}"
+                    )
+                    _LOGGER.debug("USB delete: requesting removal of clip=%s", clip.key)
+                    result = await self._storage_request("POST", path, {})
+                    command_id = result.get("id", result.get("command_id"))
+                    if command_id is not None:
+                        await self.wait_command(module.network_id, int(remote_id(command_id)))
+                    results[clip.key] = True
+        return results
 
     async def clip_chunks(self, clip: Clip):
         if clip.account_id != self.account_id:

@@ -86,6 +86,78 @@ async def async_setup(hass, config):
                     "Blink could not capture and retrieve a snapshot"
                 ) from None
 
+        def targets_for(call):
+            runtimes = hass.data[DOMAIN]
+            entry_id = call.data.get("entry_id")
+            if entry_id and entry_id not in runtimes:
+                raise ServiceValidationError("Unknown Blink Live configuration entry")
+            return [runtimes[entry_id]] if entry_id else list(runtimes.values())
+
+        async def archive_usb_backlog(call):
+            # Fork addition: archive clips that were already on the USB drive.
+            total = 0
+            for coordinator in targets_for(call):
+                await coordinator.async_refresh()  # current USB listing first
+                try:
+                    total += await coordinator.recordings.queue_backlog(call.data["days"])
+                except BlinkError as error:
+                    raise ServiceValidationError(str(error)) from None
+            return {"queued": total}
+
+        async def delete_usb_clips(call):
+            # Fork addition: free USB space. Cannot be undone.
+            scope = call.data["scope"]
+            if scope == "all" and not call.data.get("confirm"):
+                raise ServiceValidationError(
+                    "Deleting all USB recordings requires confirm: true"
+                )
+            total = 0
+            for coordinator in targets_for(call):
+                await coordinator.async_refresh()
+                try:
+                    total += await coordinator.recordings.queue_usb_delete(scope)
+                except BlinkError as error:
+                    raise ServiceValidationError(str(error)) from None
+            return {"queued": total}
+
+        async def cancel_usb_queues(call):
+            total = 0
+            for coordinator in targets_for(call):
+                total += await coordinator.recordings.cancel_queues()
+            return {"removed": total}
+
+        hass.services.async_register(
+            DOMAIN,
+            "archive_usb_backlog",
+            archive_usb_backlog,
+            schema=vol.Schema(
+                {
+                    vol.Required("days"): vol.All(vol.Coerce(int), vol.Range(min=1, max=3650)),
+                    vol.Optional("entry_id"): str,
+                }
+            ),
+            supports_response=SupportsResponse.OPTIONAL,
+        )
+        hass.services.async_register(
+            DOMAIN,
+            "delete_usb_clips",
+            delete_usb_clips,
+            schema=vol.Schema(
+                {
+                    vol.Required("scope"): vol.In(["archived", "all"]),
+                    vol.Optional("confirm", default=False): bool,
+                    vol.Optional("entry_id"): str,
+                }
+            ),
+            supports_response=SupportsResponse.OPTIONAL,
+        )
+        hass.services.async_register(
+            DOMAIN,
+            "cancel_usb_queues",
+            cancel_usb_queues,
+            schema=vol.Schema({vol.Optional("entry_id"): str}),
+            supports_response=SupportsResponse.OPTIONAL,
+        )
         hass.services.async_register(
             DOMAIN,
             "refresh_clips",

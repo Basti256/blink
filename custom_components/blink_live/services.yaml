@@ -39,3 +39,53 @@ download_clip:
       description: Existing allowed absolute directory inside the HA container. Defaults to the configured archive directory.
       selector:
         text:
+archive_usb_backlog:
+  name: Archive USB backlog
+  description: Queue recordings that are already on the Sync Module USB drive and were recorded within the last number of days. They are archived in the background, newest first. Requires automatic downloads and an archive directory.
+  fields:
+    days:
+      name: Days
+      description: Only recordings from this many past days are archived.
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 3650
+          unit_of_measurement: days
+    entry_id:
+      name: Configuration entry
+      description: Optional Blink Live entry ID; omit to use all loaded accounts.
+      selector:
+        text:
+delete_usb_clips:
+  name: Delete USB recordings
+  description: Delete recordings from the Sync Module USB drive in the background. "archived" only deletes recordings with a verified archive copy. "all" deletes every recording on the drive and requires confirm. Cannot be undone.
+  fields:
+    scope:
+      name: Scope
+      required: true
+      selector:
+        select:
+          options:
+            - archived
+            - all
+    confirm:
+      name: Confirm
+      description: Required for scope "all".
+      default: false
+      selector:
+        boolean:
+    entry_id:
+      name: Configuration entry
+      description: Optional Blink Live entry ID; omit to use all loaded accounts.
+      selector:
+        text:
+cancel_usb_queues:
+  name: Cancel USB queues
+  description: Stop a running USB backlog or USB deletion. New recordings keep being archived.
+  fields:
+    entry_id:
+      name: Configuration entry
+      description: Optional Blink Live entry ID; omit to use all loaded accounts.
+      selector:
+        text:

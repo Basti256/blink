@@ -315,10 +315,13 @@ class DeletingClient(FakeClient):
         self.fail_delete = fail_delete
 
     async def delete_usb_clip(self, clip):
+        return (await self.delete_usb_clips([clip]))[clip.key]
+
+    async def delete_usb_clips(self, clips):
         if self.fail_delete:
             raise ApiError(500)
-        self.deleted.append(clip.key)
-        return True
+        self.deleted.extend(clip.key for clip in clips)
+        return {clip.key: True for clip in clips}
 
 
 async def _archive_new_clip(client, clip, memory, tmp_path, **options):
@@ -384,3 +387,132 @@ async def test_failed_usb_delete_keeps_archive_and_does_not_raise(
     assert clip.key in recordings.state["archive"]
     assert recordings.state["pending"] == []
     assert "kept USB original" in caplog.text
+
+
+# ---- Fork additions: USB backlog, USB deletion queue, size retention, progress ----
+
+
+def older(clip):
+    return replace(clip, id="7", created_at="2026-10-18T12:00:00+00:00")
+
+
+async def _baselined(client, memory, tmp_path, **options):
+    """Clips already on the drive at the first listing form the baseline."""
+    recordings = Recordings(
+        client, {}, memory.save, memory.notify, tmp_path, automatic=True, **options
+    )
+    await recordings.refresh()
+    assert recordings.state["archive"] == {}
+    return recordings
+
+
+async def test_backlog_archives_baseline_clips_newest_first(module, clip, memory, tmp_path):
+    client = DeletingClient(module, [older(clip), clip])
+    recordings = await _baselined(client, memory, tmp_path)
+    assert await recordings.queue_backlog(3650) == 2
+    assert recordings.state["backlog"] == [clip.key, older(clip).key]
+    assert recordings.queued == 2
+    await recordings.refresh()
+    assert set(recordings.state["archive"]) == {clip.key, older(clip).key}
+    assert recordings.state["backlog"] == []
+    assert recordings.progress["total"] == 0  # reset once everything is finished
+
+
+async def test_backlog_respects_days_and_skips_archived(module, clip, memory, tmp_path):
+    client = DeletingClient(module, [clip])
+    recordings = await _baselined(client, memory, tmp_path)
+    assert await recordings.queue_backlog(1) == 0  # fixture clip is older than a day
+    assert await recordings.queue_backlog(3650) == 1
+    assert await recordings.queue_backlog(3650) == 0  # already queued
+
+
+async def test_backlog_requires_archive(module, clip, memory):
+    client = DeletingClient(module, [clip])
+    recordings = Recordings(client, {}, memory.save, memory.notify)
+    with pytest.raises(BlinkError, match="archive directory"):
+        await recordings.queue_backlog(30)
+
+
+async def test_backlog_deletes_usb_original_when_enabled(module, clip, memory, tmp_path):
+    client = DeletingClient(module, [clip])
+    recordings = await _baselined(client, memory, tmp_path, delete_usb_after_archive=True)
+    await recordings.queue_backlog(3650)
+    await recordings.refresh()
+    assert client.deleted == [clip.key]
+
+
+async def test_backlog_skips_recording_that_disappeared(module, clip, memory, tmp_path):
+    client = DeletingClient(module, [clip])
+    recordings = await _baselined(client, memory, tmp_path)
+    await recordings.queue_backlog(3650)
+
+    async def gone(_clip):
+        raise BlinkError("Recording is no longer available on USB storage")
+        yield b""
+
+    client.clip_chunks = gone
+    await recordings.refresh()
+    assert recordings.state["backlog"] == []
+    assert recordings.state["archive"] == {}
+
+
+async def test_delete_queue_archived_only_touches_verified_copies(
+    module, clip, memory, tmp_path
+):
+    client = DeletingClient(module, [older(clip), clip])
+    recordings = await _baselined(client, memory, tmp_path)
+    await recordings.download(clip.key)
+    assert await recordings.queue_usb_delete("archived") == 1
+    await recordings.refresh()
+    assert client.deleted == [clip.key]
+    assert recordings.state["delete_queue"] == []
+
+
+async def test_delete_queue_all(module, clip, memory, tmp_path):
+    client = DeletingClient(module, [older(clip), clip])
+    recordings = await _baselined(client, memory, tmp_path)
+    assert await recordings.queue_usb_delete("all") == 2
+    await recordings.refresh()
+    assert sorted(client.deleted) == sorted([clip.key, older(clip).key])
+
+
+async def test_delete_queue_skips_archived_copy_that_was_modified(
+    module, clip, memory, tmp_path
+):
+    client = DeletingClient(module, [clip])
+    recordings = await _baselined(client, memory, tmp_path)
+    path = await recordings.download(clip.key)
+    path.write_bytes(b"changed")
+    assert await recordings.queue_usb_delete("archived") == 0
+
+
+async def test_cancel_queues(module, clip, memory, tmp_path):
+    client = DeletingClient(module, [older(clip), clip])
+    recordings = await _baselined(client, memory, tmp_path)
+    await recordings.queue_backlog(3650)
+    await recordings.queue_usb_delete("all")
+    assert await recordings.cancel_queues() == 4
+    assert recordings.queued == 0
+    assert recordings.progress["total"] == 0
+
+
+async def test_size_retention_removes_oldest_first(module, clip, memory, tmp_path):
+    client = DeletingClient(module, [older(clip), clip])
+    recordings = await _baselined(client, memory, tmp_path)
+    await recordings.download(older(clip).key)
+    await recordings.download(clip.key)
+    one = recordings.state["archive"][clip.key]["fingerprint"][2]
+    recordings.retention_max_bytes = one  # room for exactly one recording
+    await recordings.prune()
+    assert set(recordings.state["archive"]) == {clip.key}
+    assert recordings.archive_bytes == one
+
+
+async def test_progress_callback_and_counts(module, clip, memory, tmp_path):
+    calls = []
+    client = DeletingClient(module, [clip])
+    recordings = await _baselined(client, memory, tmp_path, on_progress=lambda: calls.append(1))
+    await recordings.queue_backlog(3650)
+    assert recordings.progress["total"] == 1
+    await recordings.refresh()
+    assert calls

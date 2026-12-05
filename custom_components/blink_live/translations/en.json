@@ -43,6 +43,7 @@
           "automatic_downloads": "Automatically download newly discovered clips",
           "archive_directory": "Existing archive directory inside HA",
           "retention_days": "Archive retention (days; 0 retains indefinitely)",
+          "retention_max_gb": "Archive size limit (GB; oldest recordings are removed first; 0 means no limit)",
           "delete_usb_after_archive": "Delete USB original after it is archived (cannot be undone)"
         }
       },
