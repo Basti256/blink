@@ -819,3 +819,20 @@ async def test_usb_deletions_wait_for_archiving(module, clip, memory, tmp_path):
     await recordings.refresh()
     assert clip.key in recordings.state["archive"]
     assert old.key in client.deleted
+
+
+@pytest.mark.parametrize("delete_enabled", [True, False])
+async def test_archived_recording_still_on_usb(module, clip, memory, tmp_path, delete_enabled):
+    """Fork addition: an archived recording is never downloaded twice; its USB
+    original is only deleted when deleting after archiving is enabled."""
+    client = DeletingClient(module, [clip])
+    recordings = Recordings(client, {}, memory.save, memory.notify, tmp_path, automatic=True)
+    await recordings.refresh()  # baseline
+    await recordings.download(clip.key, tmp_path)  # archived while deleting was off
+    downloads = client.downloads
+    recordings.delete_usb_after_archive = delete_enabled
+    await recordings.start_usb_cleanup(1, delete_older=False)
+    for _ in range(3):
+        await recordings.refresh()
+    assert client.downloads == downloads
+    assert (clip.key in client.deleted) is delete_enabled
