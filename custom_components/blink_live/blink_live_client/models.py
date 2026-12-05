@@ -36,6 +36,8 @@ class SyncModule:
     network_id: int
     name: str
     local_storage: bool
+    # Raw Blink value, e.g. "active" or the state reported for a full drive.
+    local_storage_status: str = ""
 
 
 @dataclass(frozen=True)

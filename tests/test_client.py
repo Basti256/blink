@@ -400,3 +400,34 @@ async def test_usb_delete_rejects_cloud_and_foreign_clips(module, clip):
             await client.delete_usb_clip(replace(clip, source="cloud"))
         with pytest.raises(BlinkError, match="another account"):
             await client.delete_usb_clip(replace(clip, account_id=99))
+
+
+
+@pytest.mark.parametrize(
+    ("status", "readable"), [("active", True), ("full", True), ("", False), ("inactive", False)]
+)
+async def test_full_usb_drive_stays_readable(status, readable):
+    async with aiohttp.ClientSession() as session:
+        client = BlinkClient(session, state())
+        client.request = AsyncMock(
+            return_value={
+                "sync_modules": [{"id": 4, "network_id": 2, "local_storage_status": status}]
+            }
+        )
+        await client.discover()
+        assert client.modules[4].local_storage is readable
+        assert client.modules[4].local_storage_status == status
+
+
+async def test_usb_batch_delete_lists_manifest_once(module, clip):
+    async with aiohttp.ClientSession() as session:
+        client = BlinkClient(session, state())
+        client.modules = {module.id: module}
+        second = replace(clip, id="8")
+        client._clips = AsyncMock(return_value=[clip, second])
+        client.wait_command = AsyncMock()
+        client.request = AsyncMock(return_value={})
+        results = await client.delete_usb_clips([clip, second])
+        assert results == {clip.key: True, second.key: True}
+        client._clips.assert_awaited_once()
+        assert client.request.await_count == 2
