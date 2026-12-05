@@ -192,6 +192,7 @@ class Recordings:
 
     async def refresh(self) -> None:
         async with self._lock:
+            await self._reconcile_archive()
             _LOGGER.debug(
                 "Recording refresh started: source=%s automatic=%s known=%s pending=%s",
                 self.recording_source, self.automatic,
@@ -649,6 +650,37 @@ class Recordings:
             except OSError:
                 return
             folder = folder.parent
+
+    async def _reconcile_archive(self) -> None:
+        """Forget archive entries whose file was deleted outside Blink Live.
+
+        Files that still exist but were replaced or modified are kept in the
+        index (and never deleted by retention), but are hidden from browsing.
+        """
+        records = tuple(self.state["archive"].items())
+        if not records:
+            return
+        directory = self.directory
+
+        def find_missing():
+            # A disconnected network share looks like an empty or missing
+            # directory. Never treat that as "every file was deleted".
+            if directory is None or not directory.is_dir() or not any(directory.iterdir()):
+                return []
+            return [key for key, record in records if not os.path.lexists(record["path"])]
+
+        missing = await asyncio.to_thread(find_missing)
+        if not missing:
+            return
+        for key in missing:
+            self.state["archive"].pop(key, None)
+        await self.save(self.state)
+        _LOGGER.info(
+            "Blink Live archive: %s recordings were deleted outside Blink Live and "
+            "were removed from the index",
+            len(missing),
+        )
+        self._report()
 
     async def _clear_pending(self, key: str) -> None:
         previous = list(self.state["pending"])

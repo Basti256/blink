@@ -627,3 +627,37 @@ async def test_queue_counts_per_system(module, clip, memory, tmp_path):
     await recordings.queue_backlog(3650)
     assert recordings.queued_for_network(2) == {"pending": 0, "backlog": 1, "delete_queue": 0}
     assert recordings.queued_for_network(99) == {"pending": 0, "backlog": 0, "delete_queue": 0}
+
+
+# ---- Fork additions: archive index reconciliation ----
+
+
+async def test_files_deleted_outside_are_removed_from_index(module, clip, memory, tmp_path):
+    client = DeletingClient(module, [older(clip), clip])
+    recordings = await _baselined(client, memory, tmp_path)
+    first = await recordings.download(older(clip).key)
+    await recordings.download(clip.key)
+    first.unlink()
+    await recordings.refresh()
+    assert set(recordings.state["archive"]) == {clip.key}
+    # The clip is still on USB and no longer archived, so the backlog can restore it.
+    assert await recordings.queue_backlog(3650) == 1
+
+
+async def test_empty_archive_directory_is_treated_as_unavailable(module, clip, memory, tmp_path):
+    client = DeletingClient(module, [clip])
+    recordings = await _baselined(client, memory, tmp_path)
+    path = await recordings.download(clip.key)
+    path.unlink()  # archive directory is now empty, like a disconnected share
+    await recordings.refresh()
+    assert clip.key in recordings.state["archive"]
+
+
+async def test_modified_files_stay_indexed(module, clip, memory, tmp_path):
+    client = DeletingClient(module, [older(clip), clip])
+    recordings = await _baselined(client, memory, tmp_path)
+    await recordings.download(older(clip).key)
+    path = await recordings.download(clip.key)
+    path.write_bytes(b"changed")
+    await recordings.refresh()
+    assert clip.key in recordings.state["archive"]
