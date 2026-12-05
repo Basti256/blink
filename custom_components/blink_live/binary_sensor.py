@@ -5,7 +5,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import EntityCategory
 
-from .const import motion_signal, push_signal, stream_signal
+from .const import account_device_info, motion_signal, push_signal, stream_signal
 from .entity import BlinkLiveEntity
 
 
@@ -108,6 +108,7 @@ class BlinkPushConnection(BinarySensorEntity):
     def __init__(self, coordinator):
         self.coordinator = coordinator
         self._attr_unique_id = f"{coordinator.client.account_id}_push_connection"
+        self._attr_device_info = account_device_info(coordinator.client.account_id)
 
     @property
     def is_on(self):

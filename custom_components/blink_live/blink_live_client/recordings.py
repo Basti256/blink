@@ -10,7 +10,7 @@ import tempfile
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 
 from .client import BlinkClient
@@ -26,6 +26,25 @@ _LOGGER = logging.getLogger(__name__)
 # refresh, so new recordings and normal polling are never held up for long.
 QUEUE_TIME_BUDGET = 60
 DELETE_BATCH = 20
+
+# flat:       <archive>/blink-live-<clip id>.mp4 (upstream behaviour)
+# by_system:  <archive>/<system>/<YYYY-MM-DD_HH-MM-SS>_<camera>.mp4
+# structured: <archive>/<system>/<camera>/<YYYY-MM-DD>/<YYYY-MM-DD_HH-MM-SS>_<camera>.mp4
+ARCHIVE_LAYOUTS = ("flat", "by_system", "structured")
+
+
+def safe_name(value: str, fallback: str = "unknown") -> str:
+    """Turn a Blink system or camera name into one safe path component.
+
+    Letters (including umlauts), digits, spaces, "-", "_" and "." are kept;
+    anything else becomes "_". Leading/trailing dots and spaces are removed so
+    the result can never be "." or "..", and the length is limited.
+    """
+    cleaned = "".join(
+        char if char.isalnum() or char in " -_." else "_" for char in str(value)
+    )
+    cleaned = " ".join(cleaned.split()).strip(" .")[:64].strip(" .")
+    return cleaned or fallback
 
 
 def storage_busy(error: Exception) -> bool:
@@ -79,6 +98,8 @@ class Recordings:
         delete_usb_after_archive: bool = False,
         retention_max_gb: float = 0,
         on_progress: Progress | None = None,
+        archive_layout: str = "flat",
+        local_timezone: tzinfo = UTC,
     ) -> None:
         self.client = client
         self.state = state
@@ -95,6 +116,10 @@ class Recordings:
             raise BlinkError("Archive size limit cannot be negative")
         self.retention_max_bytes = int(retention_max_gb * 1024**3)
         self.on_progress = on_progress
+        if archive_layout not in ARCHIVE_LAYOUTS:
+            raise BlinkError("Unknown archive layout")
+        self.archive_layout = archive_layout
+        self.local_timezone = local_timezone
         self.state.setdefault("baselined", [])
         self.state.setdefault("seen", {})
         self.state.setdefault("pending", [])
@@ -122,6 +147,17 @@ class Recordings:
             + len(self.state["backlog"])
             + len(self.state["delete_queue"])
         )
+
+    def queued_for_network(self, network_id: int) -> dict[str, int]:
+        """Queue lengths for one Blink system (Sync Module network)."""
+        counts = {}
+        for name in ("pending", "backlog", "delete_queue"):
+            counts[name] = sum(
+                1
+                for key in self.state[name]
+                if self.state["seen"].get(key, {}).get("network_id") == network_id
+            )
+        return counts
 
     @property
     def archive_bytes(self) -> int:
@@ -305,8 +341,11 @@ class Recordings:
         into_archive = self.directory is not None and directory == self.directory
         self.operation = "Archive directory access"
         directory = await asyncio.to_thread(directory.resolve, True)
-        filename = f"blink-live-{key}.mp4"
-        path = directory / filename
+        readable = into_archive and self.archive_layout != "flat"
+        if readable:
+            path = await asyncio.to_thread(self._layout_path, directory, clip)
+        else:
+            path = directory / f"blink-live-{key}.mp4"
         fd, temporary = await _temporary_file(directory)
         total = 0
         prefix = bytearray()
@@ -338,7 +377,14 @@ class Recordings:
             os.close(fd)
             fd = -1
             # Finish local commit + indexing even if a viewer/automation cancels at this point.
-            task = asyncio.create_task(self._commit(temporary, path, clip))
+            task = asyncio.create_task(
+                self._commit(
+                    temporary,
+                    path,
+                    clip,
+                    recorded=readable,
+                )
+            )
             try:
                 await asyncio.shield(task)
             except asyncio.CancelledError:
@@ -360,9 +406,16 @@ class Recordings:
             with contextlib.suppress(FileNotFoundError):
                 await asyncio.to_thread(os.unlink, temporary)
 
-    async def _commit(self, temporary: str, path: Path, clip: Clip) -> None:
+    async def _commit(
+        self, temporary: str, path: Path, clip: Clip, recorded: bool = False
+    ) -> None:
         # Atomic link refuses to overwrite a replaced or unindexed user file.
         self.operation = "Archive file commit"
+        if recorded:
+            # Readable layouts: file time = recording time, so file managers,
+            # Nextcloud and Immich sort backlog downloads correctly.
+            stamp = datetime.fromisoformat(clip.created_at).timestamp()
+            await asyncio.to_thread(os.utime, temporary, (stamp, stamp))
         signature = await asyncio.to_thread(fingerprint, Path(temporary))
         await asyncio.to_thread(os.link, temporary, path)
         previous = self.state["archive"].get(clip.key)
@@ -386,8 +439,8 @@ class Recordings:
             raise
         self.operation = "Saved recording notification"
         _LOGGER.debug(
-            "Download completed: clip=%s bytes=%s local_file=blink-live-%s.mp4 indexed=true",
-            clip.key, signature[2], clip.key,
+            "Download completed: clip=%s bytes=%s layout=%s indexed=true",
+            clip.key, signature[2], self.archive_layout,
         )
         await self.notify("clip_saved", {**clip.event_data(), "path": str(path)})
 
@@ -563,6 +616,40 @@ class Recordings:
                 self._track_finished(clip.key in results)
             await self.save(self.state)
 
+    def _layout_path(self, root: Path, clip: Clip) -> Path:
+        """Readable archive path for the "by_system" and "structured" layouts.
+
+        Times are local to the configured time zone. Runs in a worker thread.
+        """
+        network = self.client.networks.get(clip.network_id)
+        device = self.client.devices.get(clip.camera_key)
+        system = safe_name(network.name if network else f"System {clip.network_id}")
+        camera = safe_name(device.name if device else clip.camera_key)
+        local = datetime.fromisoformat(clip.created_at).astimezone(self.local_timezone)
+        folder = root / system
+        if self.archive_layout == "structured":
+            folder = folder / camera / local.strftime("%Y-%m-%d")
+        folder.mkdir(parents=True, exist_ok=True)
+        stem = f"{local.strftime('%Y-%m-%d_%H-%M-%S')}_{camera}"
+        path = folder / f"{stem}.mp4"
+        if path.exists() or path.is_symlink():
+            # Two recordings in the same second: keep both, never overwrite.
+            path = folder / f"{stem}_{clip.key[:8]}.mp4"
+        return path
+
+    def _remove_empty_folders(self, path: Path) -> None:
+        """After pruning, remove now-empty folders up to (not including) the archive."""
+        if self.directory is None:
+            return
+        root = self.directory.resolve()
+        folder = path.parent
+        while folder != root and root in folder.parents:
+            try:
+                folder.rmdir()  # only succeeds when the folder is empty
+            except OSError:
+                return
+            folder = folder.parent
+
     async def _clear_pending(self, key: str) -> None:
         previous = list(self.state["pending"])
         if key in self.state["pending"]:
@@ -607,6 +694,8 @@ class Recordings:
             pass
         except (OSError, BlinkError):
             return False  # Replaced files and symlinks are never deleted.
+        else:
+            await asyncio.to_thread(self._remove_empty_folders, path)
         del self.state["archive"][key]
         return True
 
