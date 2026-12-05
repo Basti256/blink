@@ -24,6 +24,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
             BlinkArchiveQueue(coordinator),
             BlinkArchiveProgress(coordinator),
             BlinkArchiveSize(coordinator),
+            BlinkArchiveActivity(coordinator),
         ]
     )
     known_networks = set()
@@ -171,4 +172,38 @@ class BlinkSystemArchiveQueue(BlinkArchiveSensor):
             "usb_backlog": counts["backlog"],
             "usb_deletions": counts["delete_queue"],
             "network_id": self.network_id,
+        }
+
+
+class BlinkArchiveActivity(BlinkArchiveSensor):
+    """Fork addition: what the archive is doing and the latest activity.
+
+    State: the newest activity message. Attributes: the running operation, the
+    USB cleanup jobs and the last entries (newest first). The entry list is
+    kept in memory only and not written to the recorder database.
+    """
+
+    _attr_name = "Blink Live archive activity"
+    _attr_icon = "mdi:text-box-search-outline"
+    _attr_entity_category = None
+    _unrecorded_attributes = frozenset({"entries"})
+
+    def __init__(self, coordinator):
+        super().__init__(coordinator, "archive_activity")
+
+    @property
+    def native_value(self):
+        activity = self.recordings.activity
+        return activity[0]["message"][:255] if activity else "No activity since start"
+
+    @property
+    def extra_state_attributes(self):
+        recordings = self.recordings
+        return {
+            "operation": recordings.operation,
+            "queued": recordings.queued,
+            "usb_cleanup": {
+                network_id: job["from"] for network_id, job in recordings.state["cleanup"].items()
+            },
+            "entries": list(recordings.activity),
         }

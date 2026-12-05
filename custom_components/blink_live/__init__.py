@@ -120,6 +120,25 @@ async def async_setup(hass, config):
                     raise ServiceValidationError(str(error)) from None
             return {"queued": total}
 
+        async def usb_cleanup(call):
+            # Fork addition: keep the last recorded days, optionally delete the rest.
+            if call.data["delete_older"] and not call.data.get("confirm"):
+                raise ServiceValidationError(
+                    "Deleting older USB recordings requires confirm: true"
+                )
+            started = {}
+            for coordinator in targets_for(call):
+                await coordinator.async_refresh()
+                try:
+                    started.update(
+                        await coordinator.recordings.start_usb_cleanup(
+                            call.data["recorded_days"], call.data["delete_older"]
+                        )
+                    )
+                except BlinkError as error:
+                    raise ServiceValidationError(str(error)) from None
+            return {"archive_from": started}
+
         async def cancel_usb_queues(call):
             total = 0
             for coordinator in targets_for(call):
@@ -145,6 +164,22 @@ async def async_setup(hass, config):
             schema=vol.Schema(
                 {
                     vol.Required("scope"): vol.In(["archived", "all"]),
+                    vol.Optional("confirm", default=False): bool,
+                    vol.Optional("entry_id"): str,
+                }
+            ),
+            supports_response=SupportsResponse.OPTIONAL,
+        )
+        hass.services.async_register(
+            DOMAIN,
+            "usb_cleanup",
+            usb_cleanup,
+            schema=vol.Schema(
+                {
+                    vol.Required("recorded_days"): vol.All(
+                        vol.Coerce(int), vol.Range(min=1, max=3650)
+                    ),
+                    vol.Optional("delete_older", default=False): bool,
                     vol.Optional("confirm", default=False): bool,
                     vol.Optional("entry_id"): str,
                 }

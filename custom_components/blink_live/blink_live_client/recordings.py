@@ -8,6 +8,7 @@ import os
 import stat
 import tempfile
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, tzinfo
@@ -20,12 +21,19 @@ from .models import Clip
 SaveState = Callable[[dict], Awaitable[None]]
 Notify = Callable[[str, dict], Awaitable[None]]
 Progress = Callable[[], None]
+# Fork addition: (kind, message) for the activity log; kinds: archived, usb_deleted,
+# queued, finished, pruned, error, info.
+Activity = Callable[[str, str], None]
+ACTIVITY_SIZE = 30
 _LOGGER = logging.getLogger(__name__)
 
 # Long-running queues (USB backlog, USB deletion) only use this much time per
 # refresh, so new recordings and normal polling are never held up for long.
 QUEUE_TIME_BUDGET = 60
 DELETE_BATCH = 20
+# A clip not seen before is new unless it was recorded this much earlier than the
+# newest known recording of its Sync Module (fork addition).
+REVEALED_SLACK_HOURS = 6
 
 # flat:       <archive>/blink-live-<clip id>.mp4 (upstream behaviour)
 # by_system:  <archive>/<system>/<YYYY-MM-DD_HH-MM-SS>_<camera>.mp4
@@ -100,6 +108,7 @@ class Recordings:
         on_progress: Progress | None = None,
         archive_layout: str = "flat",
         local_timezone: tzinfo = UTC,
+        on_activity: Activity | None = None,
     ) -> None:
         self.client = client
         self.state = state
@@ -120,12 +129,20 @@ class Recordings:
             raise BlinkError("Unknown archive layout")
         self.archive_layout = archive_layout
         self.local_timezone = local_timezone
+        self.on_activity = on_activity
+        # Fork addition: recent activity, newest first; kept in memory only.
+        self.activity: deque[dict] = deque(maxlen=ACTIVITY_SIZE)
         self.state.setdefault("baselined", [])
         self.state.setdefault("seen", {})
         self.state.setdefault("pending", [])
         self.state.setdefault("archive", {})
         self.state.setdefault("backlog", [])
         self.state.setdefault("delete_queue", [])
+        # Fork addition: newest recording time seen per Sync Module, so clips that
+        # only become visible after others were deleted are not taken as new.
+        self.state.setdefault("newest", {})
+        # Fork addition: USB cleanup jobs per Blink system (see start_usb_cleanup).
+        self.state.setdefault("cleanup", {})
         # Fork addition: camera keys whose recordings are not archived.
         self.state.setdefault("excluded_cameras", [])
         # Removed fork experiment (Blink reports no USB sizes); drop stored values.
@@ -236,6 +253,8 @@ class Recordings:
                 if module is not None:
                     self.listed[module.id] = {clip.key for clip in clips}
                 baseline = identity not in self.state["baselined"]
+                newest = self.state["newest"].get(str(identity))
+                revealed = 0
                 for clip in clips:
                     previous = self.state["seen"].get(clip.key, {})
                     clip = replace(
@@ -245,11 +264,22 @@ class Recordings:
                         ),
                     )
                     if clip.key not in self.state["seen"] and not baseline:
-                        new.append(clip)
-                        if self.automatic and self.camera_archived(clip.camera_key):
-                            self.state["pending"].append(clip.key)
-                            self._track_added(1)
+                        if _older_than_newest(clip, newest):
+                            # Fork addition: an old clip that only became visible
+                            # (e.g. after USB deletions), not a new recording.
+                            revealed += 1
+                        else:
+                            new.append(clip)
+                            if self.automatic and self.camera_archived(clip.camera_key):
+                                self.state["pending"].append(clip.key)
+                                self._track_added(1)
                     self.state["seen"][clip.key] = clip.to_dict()
+                    if newest is None or clip.created_at > newest:
+                        newest = clip.created_at
+                if newest is not None:
+                    self.state["newest"][str(identity)] = newest
+                if revealed:
+                    _LOGGER.debug("Recording listing: %s older recordings became visible", revealed)
                 if baseline:
                     self.state["baselined"].append(identity)
                 if identity == "cloud":
@@ -264,12 +294,17 @@ class Recordings:
                 for clip in new:
                     self.operation = "New recording notification"
                     await self.notify("clip_available", clip.event_data())
+            self._update_cleanup_jobs()
             if self.automatic and self.directory:
                 if self.state["pending"]:
                     _LOGGER.info(
                         "Blink archive sync: %s recordings pending", len(self.state["pending"])
                     )
+                # Fork addition: bounded, so a long queue never blocks other actions.
+                deadline = time.monotonic() + QUEUE_TIME_BUDGET
                 for key in tuple(self.state["pending"]):
+                    if time.monotonic() >= deadline:
+                        break
                     clip = self.clips[key]
                     if (
                         self.recording_source != "all"
@@ -288,6 +323,11 @@ class Recordings:
                             key, self.operation, recording_error(error),
                         )
                         failures.append((self.operation, error))
+                        self._log(
+                            "error",
+                            f"Download failed, will retry: {self._label(clip)} "
+                            f"({recording_error(error)})",
+                        )
                         if clip.source == "usb" and (
                             storage_busy(error) or isinstance(error, TimeoutError)
                         ):
@@ -443,6 +483,7 @@ class Recordings:
                 await asyncio.to_thread(path.unlink)
             raise
         self.operation = "Saved recording notification"
+        self._log("archived", f"Archived {self._label(clip)} ({signature[2] / 1024**2:.1f} MB)")
         _LOGGER.debug(
             "Download completed: clip=%s bytes=%s layout=%s indexed=true",
             clip.key, signature[2], self.archive_layout,
@@ -467,13 +508,38 @@ class Recordings:
                 "Blink Live kept USB original after archiving: clip=%s error=%s",
                 clip.key, recording_error(error),
             )
+            self._log(
+                "error",
+                f"Kept USB original of {self._label(clip)} ({recording_error(error)})",
+            )
             return
+        self._log("usb_deleted", f"Deleted USB original of {self._label(clip)}")
         _LOGGER.info(
             "Blink Live deleted USB original after archiving: clip=%s deleted=%s",
             clip.key, deleted,
         )
 
     # ---- Fork additions: USB backlog, USB deletion queue, size retention ----
+
+    def _log(self, kind: str, message: str) -> None:
+        """Fork addition: record one activity entry and notify listeners."""
+        self.activity.appendleft(
+            {"time": datetime.now(UTC).isoformat(timespec="seconds"), "kind": kind,
+             "message": message}
+        )
+        if self.on_activity is not None:
+            self.on_activity(kind, message)
+
+    def _label(self, clip: Clip) -> str:
+        """Readable "System / Camera YYYY-MM-DD HH:MM:SS" for activity messages."""
+        network = (getattr(self.client, "networks", None) or {}).get(clip.network_id)
+        device = (getattr(self.client, "devices", None) or {}).get(clip.camera_key)
+        local = datetime.fromisoformat(clip.created_at).astimezone(self.local_timezone)
+        return (
+            f"{network.name if network else clip.network_id} / "
+            f"{device.name if device else clip.camera_key} "
+            f"{local.strftime('%Y-%m-%d %H:%M:%S')}"
+        )
 
     def _clip(self, key: str) -> Clip | None:
         value = self.state["seen"].get(key)
@@ -546,6 +612,7 @@ class Recordings:
             await self.save(self.state)
             self._track_added(len(added))
             _LOGGER.info("Blink Live USB backlog: %s recordings queued", len(added))
+            self._log("queued", f"USB backlog: {len(added)} recordings queued ({days} days)")
             return len(added)
 
     async def queue_usb_delete(self, scope: str) -> int:
@@ -572,6 +639,7 @@ class Recordings:
             await self.save(self.state)
             self._track_added(len(keys))
             _LOGGER.info("Blink Live USB deletion (%s): %s recordings queued", scope, len(keys))
+            self._log("queued", f"USB deletion ({scope}): {len(keys)} recordings queued")
             return len(keys)
 
     async def cancel_queues(self) -> int:
@@ -580,6 +648,8 @@ class Recordings:
             removed = len(self.state["backlog"]) + len(self.state["delete_queue"])
             self.state["backlog"] = []
             self.state["delete_queue"] = []
+            self.state["cleanup"] = {}
+            self._log("info", f"USB queues and cleanup cancelled ({removed} recordings)")
             await self.save(self.state)
             self.progress["total"] = max(
                 self.progress["done"] + self.progress["failed"] + self.queued,
@@ -588,6 +658,88 @@ class Recordings:
             self._track_reset_if_idle()
             self._report()
             return removed
+
+    async def start_usb_cleanup(self, recorded_days: int, delete_older: bool) -> dict:
+        """Archive the last `recorded_days` recorded days of every Blink system and,
+        optionally, delete all older USB recordings (fork addition).
+
+        Days are counted back from the newest recording on each USB drive, in
+        local time, so a drive that stopped recording keeps its last days. Blink
+        lists at most part of a full drive; the job continues on every refresh,
+        as deletions make further recordings visible, until nothing is left.
+        Returns {system name: first archived day}.
+        """
+        if recorded_days < 1:
+            raise BlinkError("Cleanup period must be at least one day")
+        if not (self.automatic and self.directory):
+            raise BlinkError("Enable automatic downloads and set an archive directory first")
+        async with self._lock:
+            started = {}
+            for module in self.client.modules.values():
+                newest = self.state["newest"].get(str(module.id))
+                if not module.local_storage or newest is None:
+                    continue
+                last_day = datetime.fromisoformat(newest).astimezone(self.local_timezone).date()
+                first_day = last_day - timedelta(days=recorded_days - 1)
+                start = datetime.combine(first_day, datetime.min.time(), self.local_timezone)
+                job = self.state["cleanup"].setdefault(
+                    str(module.network_id), {"from": start.astimezone(UTC).isoformat()}
+                )
+                job["from"] = min(job["from"], start.astimezone(UTC).isoformat())
+                job["delete_older"] = delete_older
+                network = (getattr(self.client, "networks", None) or {}).get(module.network_id)
+                name = network.name if network else str(module.network_id)
+                started[name] = first_day.isoformat()
+                self._log(
+                    "queued",
+                    f"USB cleanup {name}: archive from {first_day.isoformat()}"
+                    + (", delete older recordings" if delete_older else ""),
+                )
+            self._update_cleanup_jobs()
+            await self.save(self.state)
+            return started
+
+    def _update_cleanup_jobs(self) -> None:
+        """Queue listed clips for the running cleanup jobs; finish jobs that are done."""
+        for network_id, job in tuple(self.state["cleanup"].items()):
+            modules = [
+                module.id
+                for module in self.client.modules.values()
+                if str(module.network_id) == network_id and module.id in self.listed
+            ]
+            if not modules:
+                continue
+            queued = set(self.state["pending"]) | set(self.state["backlog"])
+            deleting = set(self.state["delete_queue"])
+            archive, delete, waiting = [], [], 0
+            for key in set().union(*(self.listed[module_id] for module_id in modules)):
+                clip = self._clip(key)
+                if clip is None or clip.source != "usb":
+                    continue
+                if clip.created_at >= job["from"]:
+                    if key in self.state["archive"] or not self.camera_archived(clip.camera_key):
+                        continue
+                    if key in queued:
+                        waiting += 1
+                    else:
+                        archive.append(clip)
+                elif job.get("delete_older"):
+                    if key in deleting:
+                        waiting += 1
+                    else:
+                        delete.append(clip)
+            archive.sort(key=lambda clip: clip.created_at, reverse=True)
+            self.state["backlog"].extend(clip.key for clip in archive)
+            delete.sort(key=lambda clip: clip.created_at)
+            self.state["delete_queue"].extend(clip.key for clip in delete)
+            self._track_added(len(archive) + len(delete))
+            if not (archive or delete or waiting):
+                del self.state["cleanup"][network_id]
+                network = (getattr(self.client, "networks", None) or {}).get(int(network_id))
+                self._log(
+                    "finished",
+                    f"USB cleanup {network.name if network else network_id} finished",
+                )
 
     async def _process_backlog(self, failures: list, busy_modules: set) -> None:
         deadline = time.monotonic() + QUEUE_TIME_BUDGET
@@ -612,6 +764,11 @@ class Recordings:
                 _LOGGER.warning(
                     "Blink Live skipped USB backlog recording: clip=%s error=%s",
                     key, recording_error(error),
+                )
+                self._log(
+                    "error",
+                    f"Skipped USB backlog recording {self._label(clip)} "
+                    f"({recording_error(error)})",
                 )
                 ok = False
             else:
@@ -654,10 +811,21 @@ class Recordings:
                     "Blink Live USB deletion failed for %s recordings: %s",
                     len(batch), recording_error(error),
                 )
+                self._log(
+                    "error",
+                    f"USB deletion failed for {len(batch)} recordings ({recording_error(error)})",
+                )
                 results = {}
             for clip in batch:
                 self.state["delete_queue"].remove(clip.key)
                 self._track_finished(clip.key in results)
+            deleted = sum(1 for clip in batch if clip.key in results)
+            if deleted:
+                newest = max(batch, key=lambda clip: clip.created_at)
+                self._log(
+                    "usb_deleted",
+                    f"Deleted {deleted} USB recordings (up to {self._label(newest)})",
+                )
             await self.save(self.state)
 
     def _layout_path(self, root: Path, clip: Clip) -> Path:
@@ -742,6 +910,7 @@ class Recordings:
     async def _prune(self) -> None:
         if self.retention_days <= 0 and self.retention_max_bytes <= 0:
             return
+        before = len(self.state["archive"])
         if self.retention_days > 0:
             deadline = time.time() - self.retention_days * 86400
             for key, record in tuple(self.state["archive"].items()):
@@ -760,6 +929,9 @@ class Recordings:
                 if await self._remove_archived(key, record):
                     total -= size
         await self.save(self.state)
+        removed = before - len(self.state["archive"])
+        if removed:
+            self._log("pruned", f"Retention removed {removed} archived recordings")
 
     async def _remove_archived(self, key: str, record: dict) -> bool:
         try:
@@ -773,6 +945,15 @@ class Recordings:
             await asyncio.to_thread(self._remove_empty_folders, path)
         del self.state["archive"][key]
         return True
+
+
+def _older_than_newest(clip: Clip, newest: str | None) -> bool:
+    """Fork addition: a clip recorded well before the newest known recording of its
+    source is an older recording that became visible, not a new one."""
+    if newest is None:
+        return False
+    created = datetime.fromisoformat(clip.created_at)
+    return created < datetime.fromisoformat(newest) - timedelta(hours=REVEALED_SLACK_HOURS)
 
 
 def _write_all(fd: int, data: bytes) -> None:
