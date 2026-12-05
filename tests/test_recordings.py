@@ -683,20 +683,10 @@ async def test_camera_archiving_can_be_switched_off(module, clip, memory, tmp_pa
     assert await recordings.queue_backlog(365) == 1
 
 
-async def test_usb_usage_and_capacity_per_system(module, clip, memory, tmp_path):
-    """Fork addition: used space is the sum of listed clip sizes."""
-    first, second = replace(clip, id="a", size=3 * 1024**2), replace(clip, id="b", size=1024**2)
-    client = FakeClient(module, [first, second])
-    recordings = Recordings(client, {}, memory.save, memory.notify, tmp_path)
-    assert recordings.usb_usage(module.network_id) is None  # not listed yet
-    await recordings.refresh()
-    assert recordings.usb_usage(module.network_id) == {"clips": 2, "bytes": 4 * 1024**2}
-    assert recordings.usb_usage(module.network_id + 1) is None
-    assert recordings.usb_capacity_gb(module.network_id) == 0
-    await recordings.set_usb_capacity_gb(module.network_id, 32)
-    assert recordings.state["usb_capacity_gb"] == {str(module.network_id): 32}
-    with pytest.raises(BlinkError):
-        await recordings.set_usb_capacity_gb(module.network_id, -1)
+async def test_removed_usb_capacity_state_is_dropped(module, memory, tmp_path):
+    state = {"usb_capacity_gb": {"2": 32}}
+    Recordings(FakeClient(module, []), state, memory.save, memory.notify, tmp_path)
+    assert "usb_capacity_gb" not in state
 
 
 async def test_retention_can_change_without_reload(module, clip, memory, tmp_path):

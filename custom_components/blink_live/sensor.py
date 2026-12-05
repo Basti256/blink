@@ -35,8 +35,6 @@ async def async_setup_entry(hass, entry, async_add_entities):
             if network_id not in known_networks:
                 known_networks.add(network_id)
                 entities.append(BlinkSystemArchiveQueue(coordinator, network))
-                entities.append(BlinkUsbUsed(coordinator, network))
-                entities.append(BlinkUsbFillLevel(coordinator, network))
         async_add_entities(entities)
 
     add_networks()
@@ -174,89 +172,3 @@ class BlinkSystemArchiveQueue(BlinkArchiveSensor):
             "usb_deletions": counts["delete_queue"],
             "network_id": self.network_id,
         }
-
-
-class _BlinkUsbSensor(BlinkArchiveSensor):
-    """Fork addition: USB drive usage of one Blink system.
-
-    Blink reports the size of every clip but not the drive capacity or free
-    space. "USB recordings" adds up the clip sizes of the latest listing;
-    "USB fill level" divides that by the "USB drive size" entered per system.
-    File system overhead is not included, so the real usage is a little higher.
-    """
-
-    _attr_has_entity_name = True
-    _attr_entity_category = None
-    _attr_state_class = SensorStateClass.MEASUREMENT
-
-    def __init__(self, coordinator, network, suffix):
-        super().__init__(coordinator, f"network_{network.id}_{suffix}")
-        self.network_id = network.id
-        self._attr_device_info = network_device_info(coordinator.client.account_id, network)
-
-    @property
-    def usage(self):
-        return self.recordings.usb_usage(self.network_id)
-
-    @property
-    def capacity_gb(self):
-        return self.recordings.usb_capacity_gb(self.network_id)
-
-    @property
-    def available(self):
-        return self.coordinator.recordings is not None and self.usage is not None
-
-    @property
-    def extra_state_attributes(self):
-        usage = self.usage or {"clips": 0, "bytes": 0}
-        capacity = self.capacity_gb
-        used_gb = usage["bytes"] / 1024**3
-        module = next(
-            (
-                module
-                for module in self.coordinator.client.modules.values()
-                if module.network_id == self.network_id
-            ),
-            None,
-        )
-        return {
-            "recordings": usage["clips"],
-            "used_gb": round(used_gb, 2),
-            "drive_size_gb": capacity or None,
-            "free_gb": round(max(capacity - used_gb, 0), 2) if capacity else None,
-            "storage_status": module.local_storage_status if module else None,
-        }
-
-
-class BlinkUsbUsed(_BlinkUsbSensor):
-    _attr_name = "USB recordings"
-    _attr_icon = "mdi:usb-flash-drive"
-    _attr_device_class = SensorDeviceClass.DATA_SIZE
-    _attr_native_unit_of_measurement = UnitOfInformation.GIGABYTES
-    _attr_suggested_display_precision = 2
-
-    def __init__(self, coordinator, network):
-        super().__init__(coordinator, network, "usb_used")
-
-    @property
-    def native_value(self):
-        return round(self.usage["bytes"] / 1024**3, 3)
-
-
-class BlinkUsbFillLevel(_BlinkUsbSensor):
-    _attr_name = "USB fill level"
-    _attr_icon = "mdi:gauge"
-    _attr_native_unit_of_measurement = PERCENTAGE
-    _attr_suggested_display_precision = 0
-
-    def __init__(self, coordinator, network):
-        super().__init__(coordinator, network, "usb_fill_level")
-
-    @property
-    def available(self):
-        return super().available and self.capacity_gb > 0
-
-    @property
-    def native_value(self):
-        used_gb = self.usage["bytes"] / 1024**3
-        return round(min(100.0, 100 * used_gb / self.capacity_gb), 1)

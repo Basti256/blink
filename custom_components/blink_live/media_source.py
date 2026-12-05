@@ -176,7 +176,8 @@ class BlinkArchiveSource(MediaSource):
             path = await self.hass.async_add_executor_job(archive_file, record)
         except (KeyError, ValueError, OSError, BlinkError):
             raise Unresolvable("Blink recording is no longer available") from None
-        return PlayMedia(f"/api/blink_live/archive/{entry_id}/{key}", "video/mp4", path=path)
+        # The ".mp4" suffix lets players and cards detect a video from the URL.
+        return PlayMedia(f"/api/blink_live/archive/{entry_id}/{key}.mp4", "video/mp4", path=path)
 
     async def _clip_key(self, identifier: str) -> tuple[str, str]:
         """(entry id, clip key) for a file identifier, path based or legacy."""
@@ -200,6 +201,7 @@ class BlinkArchiveView(HomeAssistantView):
 
     async def get(self, request, entry_id, key):
         hass = request.app["hass"]
+        key = key.removesuffix(".mp4")
         try:
             record = hass.data[DOMAIN][entry_id].recordings.state["archive"][key]
             path = await hass.async_add_executor_job(archive_file, record)

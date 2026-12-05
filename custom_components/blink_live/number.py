@@ -1,14 +1,11 @@
-"""Archive limits and USB drive sizes (fork addition).
+"""Archive limits (fork addition).
 
 - "Archive retention days" and "Archive size limit": the values used by the
   archive retention mode (select entity). Kept while their limit is off.
-- "USB drive size" per Blink system: Blink does not report the capacity of the
-  USB drive, so enter it once (for example 32 GB) to get a fill level.
 """
 
 from homeassistant.components.number import NumberDeviceClass, NumberEntity, NumberMode
 from homeassistant.const import UnitOfInformation, UnitOfTime
-from homeassistant.core import callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import EntityCategory
 
@@ -16,7 +13,6 @@ from .const import (
     DEFAULT_OPTIONS,
     account_device_info,
     archive_signal,
-    network_device_info,
     retention_mode,
 )
 
@@ -49,19 +45,6 @@ async def async_setup_entry(hass, entry, async_add_entities):
             ),
         ]
     )
-    known_networks = set()
-
-    @callback
-    def add_networks():
-        entities = []
-        for network_id, network in coordinator.client.networks.items():
-            if network_id not in known_networks:
-                known_networks.add(network_id)
-                entities.append(BlinkUsbCapacity(coordinator, network))
-        async_add_entities(entities)
-
-    add_networks()
-    entry.async_on_unload(coordinator.async_add_listener(add_networks))
 
 
 class _BlinkConfigNumber(NumberEntity):
@@ -111,30 +94,3 @@ class BlinkRetentionNumber(_BlinkConfigNumber):
             options["retention_mode"] = retention_mode(options)
         options[self.key] = value
         self.hass.config_entries.async_update_entry(entry, options=options)
-
-
-class BlinkUsbCapacity(_BlinkConfigNumber):
-    _attr_name = "USB drive size"
-    _attr_icon = "mdi:usb-flash-drive"
-    _attr_native_min_value = 0
-    _attr_native_max_value = 2048
-    _attr_native_step = 1
-    _attr_native_unit_of_measurement = UnitOfInformation.GIGABYTES
-    _attr_device_class = NumberDeviceClass.DATA_SIZE
-
-    def __init__(self, coordinator, network):
-        super().__init__(coordinator)
-        self.network_id = network.id
-        self._attr_unique_id = f"{coordinator.client.account_id}_network_{network.id}_usb_capacity"
-        self._attr_device_info = network_device_info(coordinator.client.account_id, network)
-
-    @property
-    def available(self):
-        return self.coordinator.recordings is not None
-
-    @property
-    def native_value(self):
-        return self.coordinator.recordings.usb_capacity_gb(self.network_id)
-
-    async def async_set_native_value(self, value: float) -> None:
-        await self.coordinator.recordings.set_usb_capacity_gb(self.network_id, float(value))

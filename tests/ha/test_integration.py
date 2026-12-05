@@ -550,10 +550,12 @@ async def test_archive_http_requires_auth(
     hass.http.register_view(BlinkArchiveView())
     factory = hass_client if authenticated else hass_client_no_auth
     http = await factory()
-    response = await http.get(f"/api/blink_live/archive/entry/{clip.key}")
-    assert response.status == (200 if authenticated else 401)
-    if authenticated:
-        assert await response.read() == path.read_bytes()
+    base = f"/api/blink_live/archive/entry/{clip.key}"
+    for url in (base, f"{base}.mp4"):  # Fork addition: ".mp4" suffix
+        response = await http.get(url)
+        assert response.status == (200 if authenticated else 401)
+        if authenticated:
+            assert await response.read() == path.read_bytes()
 
 
 async def test_archive_browsing_mirrors_archive_folders(hass, clip, tmp_path):
@@ -599,7 +601,7 @@ async def test_archive_browsing_mirrors_archive_folders(hass, clip, tmp_path):
     )
     for identifier in (day.children[0].identifier, f"entry/{'a' * 32}"):  # path based and legacy
         resolved = await source.async_resolve_media(MediaSourceItem(hass, DOMAIN, identifier, None))
-        assert resolved.url == f"/api/blink_live/archive/entry/{'a' * 32}"
+        assert resolved.url == f"/api/blink_live/archive/entry/{'a' * 32}.mp4"
     gone = "entry/file/Sonnenhof/Oben/2026-11-27/2026-11-27_10-00-00_Oben.mp4"
     for bad in ("entry/file/../x.mp4", gone):
         with pytest.raises(Unresolvable):
